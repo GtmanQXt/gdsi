@@ -45,10 +45,43 @@ La DS no tiene *skinning* por hardware. GDSi usa el mismo método que los juegos
 Límites: como mucho 29 huesos por malla (si hay más, los menos usados se fusionan con su padre) y sin mezcla de pesos,
 así que se notan quiebres en las uniones. Para suavizarlas conviene añadir más huesos o más segmentos a la malla.
 
+### Prueba con modelos reales
+
+![Godot (izquierda) y tres momentos en la DS](docs/models.png)
+
+`demo/models.tscn` (generada con `demo/build_models.gd`) pone dos modelos de muestra de glTF de Khronos sobre el suelo:
+
+| Modelo | Huesos | Triángulos originales | En la DS |
+|---|---|---|---|
+| Fox (animación `Walk`) | 24 | 576 | 576 |
+| CesiumMan | 19 | 4672 | 1192 |
+
+La escena corre a 60 fps en DeSmuME (modo DS, 67 MHz) con 1800 triángulos por frame.
+
+```bash
+make scene GODOT=godot SCENE=models.tscn
+```
+
+Cosas que salieron al probarla:
+
+- **Bucle de las animaciones:** las animaciones de glTF se importan sin bucle, igual que en Godot. Hay que activar
+  *Loop Mode* en las opciones de importación del modelo (ya está hecho en `demo/models/*.import`) y luego regenerar la
+  escena que lo instancia, porque una instancia con *editable children* guarda su propia copia de las animaciones.
+- **Presupuesto de triángulos:** se reparte de forma que las mallas pequeñas se quedan enteras y se recortan las grandes.
+  La simplificación se hace sobre posiciones soldadas, porque las costuras de UV impedían que meshoptimizer bajara de
+  unos 1700 triángulos en CesiumMan.
+- **Color:** la DS ilumina en espacio de color sRGB y Godot en espacio lineal, así que los modelos texturizados salen
+  más claros y saturados en la DS.
+
+Créditos de los modelos: [Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox)
+(modelo CC0 de PixelMannen, *rigging* y animación CC-BY 4.0 de @tomkranis) y
+[CesiumMan](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan) (CC-BY 4.0, Cesium).
+Licencias en `demo/models/*.LICENSE.md`.
+
 ### Límites del hardware que el empaquetador tiene en cuenta
 
 - **2048 polígonos y 6144 vértices por frame.** `--tri-budget` (1800 por defecto) simplifica las mallas con
-  meshoptimizer si la escena se pasa.
+  meshoptimizer si la escena se pasa (primero las más grandes).
 - **Texturas:** se reducen a potencia de 2 (`--tex-max`, 128 por defecto) y se guardan con paleta de 256 colores,
   con el color 0 transparente para recortes, o en A3I5 para translucidez. Hay 256 KB de VRAM para texturas (bancos A y B).
 - **4 luces direccionales por vértice**, sin sombras ni *shaders*.
@@ -91,6 +124,7 @@ Para usar tu propia escena, apunta `PROJECT` a la carpeta de tu proyecto de Godo
 ## Siguientes pasos
 
 - Audio (`AudioStreamPlayer` → IMA-ADPCM con maxmod).
+- Corrección de color (aproximar la iluminación lineal de Godot en las texturas y luces).
 - Mezcla de pesos en las uniones (vértices intermedios por CPU solo donde hace falta).
 - Texto 2D y UI en la pantalla táctil (`Control`, `Label`) con el motor 2D.
 - *Culling* por *frustum* y LOD para escenas más grandes.

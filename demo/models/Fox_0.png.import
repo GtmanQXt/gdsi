@@ -1,0 +1,37 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://cmqh7eogmokk8"
+path="res://.godot/imported/Fox_0.png-65195cfe35923a53cd5e4c60aafe7287.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "132bf1e341c44f47a0b4e87b884c734e"
+}
+
+[deps]
+
+source_file="res://models/Fox_0.png"
+dest_files=["res://.godot/imported/Fox_0.png-65195cfe35923a53cd5e4c60aafe7287.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1

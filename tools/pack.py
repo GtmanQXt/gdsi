@@ -95,17 +95,59 @@ def surface_tris(s):
 
 
 def simplify(s, tris, target):
+    """Cut a surface down to about `target` triangles.
+
+    Vertices split by UV / normal seams stop meshoptimizer from collapsing edges, so the topology
+    is simplified on positions welded together; each corner of a kept triangle then takes the
+    original vertex whose UV agrees best with the other two corners.
+    """
     if mo is None or np is None or len(tris) <= target:
         return tris
-    pos = np.array(s["positions"], dtype=np.float32).reshape(-1, 3)
-    idx = np.array(tris, dtype=np.uint32).reshape(-1)
+    pos = s["positions"]
+    uv = s.get("uv")
+    weld, cand, wpos = {}, [], []
+    remap = []
+    for i in range(len(pos) // 3):
+        key = tuple(round(c, 5) for c in pos[3 * i:3 * i + 3])
+        if key not in weld:
+            weld[key] = len(wpos)
+            wpos.append(pos[3 * i:3 * i + 3])
+            cand.append([])
+        remap.append(weld[key])
+        cand[weld[key]].append(i)
+    wp = np.array(wpos, dtype=np.float32).reshape(-1, 3)
+    idx = np.array([remap[i] for t in tris for i in t], dtype=np.uint32)
     out = np.zeros_like(idx)
-    try:
-        n = mo.simplify(out, idx, pos, len(idx), len(pos), pos.itemsize * 3, target * 3, 0.05)
-    except Exception:
+    n = len(idx)
+    # relax the allowed error until the target is met
+    for err in (0.02, 0.05, 0.1, 0.25, 0.5, 1.0):
+        try:
+            n = mo.simplify(out, idx, wp, len(idx), len(wp), 12, target * 3, err)
+        except Exception:
+            return tris
+        if n <= target * 3 * 1.05:
+            break
+    if n == 0:
         return tris
-    out = out[:n]
-    return [tuple(int(x) for x in out[i:i + 3]) for i in range(0, n, 3)]
+
+    def uvd(a, b):
+        return abs(uv[2 * a] - uv[2 * b]) + abs(uv[2 * a + 1] - uv[2 * b + 1])
+
+    result = []
+    for k in range(0, n, 3):
+        cs = [cand[int(w)] for w in out[k:k + 3]]
+        if not uv or all(len(c) == 1 for c in cs):
+            result.append(tuple(c[0] for c in cs))
+            continue
+        best, bd = None, None
+        for a in cs[0]:
+            for b in cs[1]:
+                for c in cs[2]:
+                    d = uvd(a, b) + uvd(b, c) + uvd(a, c)
+                    if bd is None or d < bd:
+                        best, bd = (a, b, c), d
+        result.append(best)
+    return result
 
 
 class DList:
@@ -281,6 +323,19 @@ def main():
         for s in doc["meshes"][mi]["surfaces"]:
             total += len(surface_tris(s)) * cnt
     ratio = min(1.0, args.tri_budget / total) if total else 1.0
+    # the budget is shared "water-filling" style: every mesh may keep up to `cap` triangles, so
+    # small meshes stay whole and the big ones are cut
+    mesh_tris = {mi: sum(len(surface_tris(s)) for s in doc["meshes"][mi]["surfaces"]) for mi in use}
+    cap = max(mesh_tris.values() or [0])
+    if ratio < 1.0:
+        lo, hi = 0, cap
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if sum(min(t, mid) * use[mi] for mi, t in mesh_tris.items()) <= args.tri_budget:
+                lo = mid
+            else:
+                hi = mid - 1
+        cap = lo
     if ratio < 1.0 and mo is None:
         print("warning: %d triangles > budget %d and meshoptimizer is not installed" % (total, args.tri_budget))
 
@@ -294,8 +349,9 @@ def main():
         surfs = []
         for s in mesh["surfaces"]:
             tris = surface_tris(s)
-            if ratio < 1.0:
-                tris = simplify(s, tris, max(12, int(len(tris) * ratio)))
+            mt = mesh_tris.get(mi, 0)
+            if ratio < 1.0 and mt > cap:
+                tris = simplify(s, tris, max(12, int(len(tris) * cap / mt)))
             surfs.append((s, tris))
             drawn += len(tris) * use.get(mi, 0)
         mesh_info.append((scale, surfs))
