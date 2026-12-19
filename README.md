@@ -70,13 +70,37 @@ Cosas que salieron al probarla:
 - **Presupuesto de triángulos:** se reparte de forma que las mallas pequeñas se quedan enteras y se recortan las grandes.
   La simplificación se hace sobre posiciones soldadas, porque las costuras de UV impedían que meshoptimizer bajara de
   unos 1700 triángulos en CesiumMan.
-- **Color:** la DS ilumina en espacio de color sRGB y Godot en espacio lineal, así que los modelos texturizados salen
-  más claros y saturados en la DS.
+- **Mallas sin normales:** el zorro de glTF no trae normales. Godot las sustituye por (0, 0, 1) en todos los vértices,
+  así que pinta la malla entera de un color que depende de su orientación, y el empaquetador hace lo mismo. Con
+  `--generate-normals` (en `tools/pack.py`) se calculan normales suavizadas.
 
 Créditos de los modelos: [Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox)
 (modelo CC0 de PixelMannen, *rigging* y animación CC-BY 4.0 de @tomkranis) y
 [CesiumMan](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan) (CC-BY 4.0, Cesium).
 Licencias en `demo/models/*.LICENSE.md`.
+
+### Color
+
+![Godot, la DS antes y la DS ahora](docs/color.png)
+
+Godot calcula la luz en espacio lineal, aplica el *tonemapping* y convierte a sRGB. La DS multiplica colores sRGB y su
+luz por vértice es una recta en N·L (`emisión + difuso × N·L`), así que no puede reproducir la curva tal cual. El
+empaquetador, para cada material:
+
+- convierte a lineal el albedo, la luz ambiente, la emisión y la luz principal, como hace Godot;
+- calcula la curva de Godot `sRGB(tonemap(albedo × (ambiente + sol × N·L) + emisión))`, con los *tonemappers*
+  Linear, Reinhard, Filmic y ACES;
+- usa como emisión de la DS el valor exacto del lado sin luz (N·L ≤ 0), y como difuso la pendiente que mejor sigue la
+  parte iluminada;
+- redondea hacia arriba al pasar a 5 bits, porque la DS trunca en sus cálculos de luz.
+
+La luz principal se envía a la DS en blanco, porque su color ya va dentro de cada material, y las demás se envían en
+proporción a ella. Una textura multiplica igual a los dos lados, así que el mismo ajuste vale para materiales con textura.
+
+Medido en `demo/colortest.tscn` (esferas fijas de varios colores) contra Godot: el error medio por zonas baja de 11.4
+a 8.9 sobre 255, y en el lado sin luz y el punto más iluminado de cada esfera, de 11.0 a 6.2. Lo que queda está en los
+tonos medios: la curva de Godot es cóncava y la DS solo puede trazar una recta. Además, la DS no tiene brillo
+especular por defecto, así que los reflejos de Godot no aparecen.
 
 ### Límites del hardware que el empaquetador tiene en cuenta
 
@@ -124,7 +148,7 @@ Para usar tu propia escena, apunta `PROJECT` a la carpeta de tu proyecto de Godo
 ## Siguientes pasos
 
 - Audio (`AudioStreamPlayer` → IMA-ADPCM con maxmod).
-- Corrección de color (aproximar la iluminación lineal de Godot en las texturas y luces).
+- Brillo especular (la DS tiene una tabla de brillo por material) para acercar los reflejos de Godot.
 - Mezcla de pesos en las uniones (vértices intermedios por CPU solo donde hace falta).
 - Texto 2D y UI en la pantalla táctil (`Control`, `Label`) con el motor 2D.
 - *Culling* por *frustum* y LOD para escenas más grandes.

@@ -209,7 +209,7 @@ func _export_material(m: Material) -> int:
 	if mat_ids.has(m):
 		return mat_ids[m]
 	var rec := {"albedo": [1, 1, 1, 1], "texture": -1, "unshaded": false, "alpha": false,
-		"cull": "back", "emission": [0, 0, 0], "vertex_color": false}
+		"cull": "back", "emission": [0, 0, 0], "emission_energy": 0.0, "vertex_color": false}
 	if m is BaseMaterial3D:
 		rec.albedo = _col(m.albedo_color)
 		if m.albedo_texture != null:
@@ -219,8 +219,8 @@ func _export_material(m: Material) -> int:
 		rec.cull = ["back", "front", "none"][m.cull_mode]
 		rec.vertex_color = m.vertex_color_use_as_albedo
 		if m.emission_enabled:
-			var e: Color = m.emission * m.emission_energy_multiplier
-			rec.emission = [e.r, e.g, e.b]
+			rec.emission = [m.emission.r, m.emission.g, m.emission.b]  # sRGB, times emission_energy
+			rec.emission_energy = m.emission_energy_multiplier
 	var id := materials.size()
 	materials.append(rec)
 	mat_ids[m] = id
@@ -243,16 +243,32 @@ func _export_texture(t: Texture2D) -> int:
 
 
 func _export_env(root: Node) -> Dictionary:
-	var env := {"ambient": [0.2, 0.2, 0.2], "clear": [0.1, 0.1, 0.12]}
+	# colours are sRGB as in the inspector; tools/pack.py does the lighting maths in linear space.
+	# Without a WorldEnvironment, Godot clears to the project's default colour and adds no ambient.
+	var clear: Color = ProjectSettings.get_setting("rendering/environment/defaults/default_clear_color", Color(0.3, 0.3, 0.3))
+	var env := {"clear": [clear.r, clear.g, clear.b], "ambient_color": [0, 0, 0], "ambient_energy": 0.0,
+		"tonemap": 0, "exposure": 1.0, "white": 1.0, "fog": false}
 	for n in root.find_children("*", "WorldEnvironment", true, false):
 		var e: Environment = n.environment
-		if e != null:
-			env.ambient = [e.ambient_light_color.r * e.ambient_light_energy,
-				e.ambient_light_color.g * e.ambient_light_energy,
-				e.ambient_light_color.b * e.ambient_light_energy]
-			if e.background_mode == Environment.BG_COLOR:
-				env.clear = [e.background_color.r, e.background_color.g, e.background_color.b]
-			env["fog"] = e.fog_enabled
+		if e == null:
+			continue
+		if e.background_mode == Environment.BG_COLOR:
+			clear = e.background_color
+			env.clear = [clear.r, clear.g, clear.b]
+		var amb := Color.BLACK
+		match e.ambient_light_source:
+			Environment.AMBIENT_SOURCE_COLOR:
+				amb = e.ambient_light_color
+			Environment.AMBIENT_SOURCE_BG:
+				amb = clear if e.background_mode == Environment.BG_COLOR else e.ambient_light_color
+			Environment.AMBIENT_SOURCE_SKY:
+				amb = e.ambient_light_color  # a sky has no single colour; the ambient colour stands in
+		env.ambient_color = [amb.r, amb.g, amb.b]
+		env.ambient_energy = e.ambient_light_energy if e.ambient_light_source != Environment.AMBIENT_SOURCE_DISABLED else 0.0
+		env.tonemap = e.tonemap_mode
+		env.exposure = e.tonemap_exposure
+		env.white = e.tonemap_white
+		env.fog = e.fog_enabled
 	return env
 
 

@@ -11,7 +11,10 @@ What it does for the old hardware:
     the DS 3D engine holds at most 2048 polygons / 6144 vertices per frame
   * textures are resized to a power of two (max --tex-max) and converted to the DS formats:
     256-colour palette, palette with colour 0 transparent, or A3I5 for translucency
-  * ambient light is folded into the material emission (the DS has no global ambient term)
+  * colour: Godot lights in linear space, then tonemaps and encodes to sRGB; the DS multiplies sRGB
+    colours. Its per-vertex lighting is linear in N.L (emission + diffuse * N.L), so for each material
+    the emission and diffuse are fitted to Godot's real curve sRGB(tonemap(albedo * (ambient + sun * N.L)))
+    (see fit_lighting). Ambient goes into the emission: the DS has no global ambient term
 
 The layout must match source/gdsi/format.h. All little endian.
 """
@@ -60,8 +63,57 @@ def rgb15(c):
     return r | (g << 5) | (b << 10)
 
 
-def srgb_to_linear_ish(c):
-    return c  # Godot colours are already what the artist sees; the DS output is not gamma corrected
+# ------------------------------------------------------------------ colour
+def srgb2lin(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def lin2srgb(c):
+    c = clamp(c, 0.0, 1.0)
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+
+def tonemap(x, env):
+    """Godot 4's tonemappers (servers/rendering/renderer_rd/shaders/effects/tonemap.glsl)."""
+    mode, white = env.get("tonemap", 0), max(env.get("white", 1.0), 1e-3)
+    x *= env.get("exposure", 1.0)
+    if mode == 1:    # Reinhard
+        return x * (1 + x / (white * white)) / (1 + x)
+    if mode == 2:    # Filmic
+        A, B, C, D, E, F = 0.15, 0.50, 0.10, 0.20, 0.02, 0.30
+        f = lambda v: ((v * (A * v + C * B) + D * E) / (v * (A * v + B) + D * F)) - E / F
+        return f(x) / f(white)
+    if mode == 3:    # ACES (fitted)
+        A, B, C, D, E = 0.0245786, 0.000090537, 0.983729, 0.432951, 0.238081
+        f = lambda v: (v * (v + A) - B) / (v * (C * v + D) + E)
+        return f(x * 1.8) / f(white * 1.8)
+    return x         # Linear
+
+
+def fit_lighting(albedo, emission_lin, ambient_lin, key_lin, env):
+    """DS material (emission, diffuse) per channel, so that emission + diffuse * N.L follows Godot's
+    sRGB(tonemap(albedo * (ambient + key * N.L) + emission)) for N.L in [0, 1]. A texture multiplies
+    both sides alike (sRGB(lin(t) * x) ~ t * sRGB(x)), so textured materials use the same fit.
+
+    The emission is the exact unlit colour (N.L <= 0 covers the whole dark side of a model); the
+    diffuse is the least-squares slope over the lit part. The curve is concave, so this slope is
+    steeper than the chord and keeps the mid tones, which a chord would darken."""
+    ns = [i / 32 for i in range(1, 33)]
+    em, df = [], []
+    for c in range(3):
+        a = srgb2lin(albedo[c])
+        f = lambda n: lin2srgb(tonemap(a * (ambient_lin[c] + key_lin[c] * n) + emission_lin[c], env))
+        e = f(0.0)
+        d = sum(n * (f(n) - e) for n in ns) / sum(n * n for n in ns)
+        em.append(clamp(e, 0.0, 1.0))
+        df.append(clamp(d, 0.0, 1.0))
+    return em, df
+
+
+def rgb15_lit(c):
+    """rgb15 for lighting terms: the DS truncates in its lighting maths, so round up here."""
+    r, g, b = (clamp(int(math.ceil(x * 31 - 0.25)), 0, 31) for x in c[:3])
+    return r | (g << 5) | (b << 10)
 
 
 class Blob:
@@ -92,6 +144,31 @@ def surface_tris(s):
     tris = [tuple(idx[i:i + 3]) for i in range(0, len(idx) - len(idx) % 3, 3)]
     # Godot winds front faces clockwise; the DS (like OpenGL) culls by counter-clockwise front faces
     return [(a, c, b) for a, b, c in tris]
+
+
+def generate_normals(s):
+    """Smooth, area-weighted normals for a surface that has none (--generate-normals).
+    Vertices at the same position share one normal, as with Godot's SurfaceTool.generate_normals()."""
+    pos = s["positions"]
+    n = len(pos) // 3
+    key = [tuple(round(c, 5) for c in pos[3 * i:3 * i + 3]) for i in range(n)]
+    acc = {}
+    for a, b, c in surface_tris(s):
+        # surface_tris() gives counter-clockwise front faces, so this cross product points outward
+        pa, pb, pc = (pos[3 * a:3 * a + 3], pos[3 * b:3 * b + 3], pos[3 * c:3 * c + 3])
+        u = [pb[k] - pa[k] for k in range(3)]
+        v = [pc[k] - pa[k] for k in range(3)]
+        fn = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        for i in (a, b, c):
+            t = acc.setdefault(key[i], [0.0, 0.0, 0.0])
+            for k in range(3):
+                t[k] += fn[k]
+    out = []
+    for i in range(n):
+        t = acc.get(key[i], [0.0, 1.0, 0.0])
+        l = math.sqrt(sum(x * x for x in t)) or 1.0
+        out += [x / l for x in t]
+    s["normals"] = out
 
 
 def simplify(s, tris, target):
@@ -272,12 +349,27 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--tex-max", type=int, default=128)
     ap.add_argument("--tri-budget", type=int, default=1800)
+    ap.add_argument("--generate-normals", action="store_true",
+                    help="smooth normals for meshes without any (default: Godot's constant (0, 0, 1))")
     args = ap.parse_args()
 
     base = os.path.dirname(os.path.abspath(args.scene_json))
     doc = json.load(open(args.scene_json))
     env = doc.get("environment", {})
-    ambient = env.get("ambient", [0.2, 0.2, 0.2])
+    ambient = [srgb2lin(c) * env.get("ambient_energy", 0.0) for c in env.get("ambient_color", [0, 0, 0])]
+
+    # key light: the strongest visible light. Its colour and energy are fitted into each material, and
+    # it is sent to the DS as white; other lights are sent relative to it.
+    def light_lin(n):
+        return [srgb2lin(c) * n["energy"] for c in n["color"][:3]]
+    lights = [n for n in doc["nodes"] if n["type"] in ("DirectionalLight3D", "OmniLight3D") and n.get("visible", True)]
+    key = max(lights, key=lambda n: (n["type"] == "DirectionalLight3D", max(light_lin(n))), default=None)
+    key_lin = light_lin(key) if key else [0.0, 0.0, 0.0]
+
+    def ds_light_color(n):
+        if n is key:
+            return [1.0, 1.0, 1.0]
+        return [clamp(l / k, 0.0, 1.0) if k > 0 else 0.0 for l, k in zip(light_lin(n), key_lin)]
     blob = Blob()
 
     # textures
@@ -305,13 +397,19 @@ def main():
         if m["vertex_color"]: flags |= MF_VCOLOR
         if m["texture"] >= 0 and tex_sizes[m["texture"]]: flags |= MF_TEXTURED
         a = m["albedo"]
-        em = [m["emission"][i] + a[i] * ambient[i] for i in range(3)]
         alpha = clamp(int(round(a[3] * 31)), 1, 31) if m["alpha"] else 31
         mats.append({"flags": flags, "albedo": a, "texture": m["texture"] if flags & MF_TEXTURED else -1})
-        mat_recs.append(struct.pack("<HHHHhBB", rgb15(a), rgb15(em), 0, flags, mats[-1]["texture"], alpha, 0))
+        if flags & MF_UNSHADED:
+            diffuse, em = a, [0, 0, 0]   # drawn with glColor(diffuse): Godot shows the albedo as is
+        else:
+            e_lin = [srgb2lin(c) * m.get("emission_energy", 1.0) for c in m["emission"][:3]]
+            em, diffuse = fit_lighting(a, e_lin, ambient, key_lin, env)
+        lit15 = rgb15 if flags & MF_UNSHADED else rgb15_lit
+        mat_recs.append(struct.pack("<HHHHhBB", lit15(diffuse), lit15(em), 0, flags, mats[-1]["texture"], alpha, 0))
     default_mat = len(mats)
     mats.append({"flags": 0, "albedo": [1, 1, 1, 1], "texture": -1})
-    mat_recs.append(struct.pack("<HHHHhBB", rgb15([0.8] * 3), rgb15([0.8 * x for x in ambient]), 0, 0, -1, 31, 0))
+    em, diffuse = fit_lighting([0.8] * 3, [0, 0, 0], ambient, key_lin, env)
+    mat_recs.append(struct.pack("<HHHHhBB", rgb15_lit(diffuse), rgb15_lit(em), 0, 0, -1, 31, 0))
 
     # polygon budget: count what every visible mesh node draws, then simplify proportionally
     use = {}
@@ -338,6 +436,20 @@ def main():
         cap = lo
     if ratio < 1.0 and mo is None:
         print("warning: %d triangles > budget %d and meshoptimizer is not installed" % (total, args.tri_budget))
+
+    # A surface without normals (a glTF mesh may leave them out): Godot lights it with the default
+    # normal (0, 0, 1) on every vertex, so the whole mesh takes one colour that follows its
+    # orientation. Do the same by default, so the DS looks like Godot; --generate-normals gives the
+    # mesh smooth normals instead.
+    for mesh in doc["meshes"]:
+        for sf in mesh["surfaces"]:
+            if not sf.get("normals"):
+                if args.generate_normals:
+                    generate_normals(sf)
+                else:
+                    sf["normals"] = [0.0, 0.0, 1.0] * (len(sf["positions"]) // 3)
+                print("note: mesh %r has no normals; %s" % (mesh["name"], "generated smooth normals"
+                      if args.generate_normals else "using Godot's default (0, 0, 1); --generate-normals to smooth"))
 
     # meshes -> per (surface, material) display lists
     dl_cache = {}
@@ -440,8 +552,7 @@ def main():
         elif t == 3:
             extra = [fx(n["fov"]), fx(n["near"]), fx(n["far"]), 1 if n["current"] else 0]
         elif t in (4, 5):
-            c = [n["color"][i] * n["energy"] for i in range(3)]
-            extra = [rgb15(c), fx(n.get("range", 0)), 0, 0]
+            extra = [rgb15(ds_light_color(n)), fx(n.get("range", 0)), 0, 0]
         elif t == 6:
             extra = [blob.string(n.get("autoplay", "")), 0, 0, 0]
         elif t == 7:
@@ -488,7 +599,7 @@ def main():
     blob_off = off + len(payload)
     clear = env.get("clear", [0.1, 0.1, 0.12])
     out += MAGIC + struct.pack("<I", VERSION)
-    out += struct.pack("<HHII", rgb15(clear), rgb15(ambient), 1 if env.get("fog") else 0, drawn)
+    out += struct.pack("<HHII", rgb15(clear), rgb15([lin2srgb(c) for c in ambient]), 1 if env.get("fog") else 0, drawn)
     for cnt, o in table:
         out += struct.pack("<II", cnt, o)
     out += struct.pack("<I", blob_off)
