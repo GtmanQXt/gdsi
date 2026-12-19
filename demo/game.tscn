@@ -1,0 +1,209 @@
+[gd_scene load_steps=14 format=3]
+
+[ext_resource type="Script" path="res://scripts/juego.gd" id="1_adyc7"]
+[ext_resource type="Texture2D" path="res://checker.png" id="2_tqj8g"]
+[ext_resource type="Script" path="res://scripts/jugador.gd" id="3_pjghm"]
+[ext_resource type="PackedScene" path="res://models/CesiumMan.glb" id="4_xwqpp"]
+[ext_resource type="Script" path="res://scripts/moneda.gd" id="5_fqndk"]
+[ext_resource type="AudioStream" path="res://sfx/click.wav" id="6_ty0r8"]
+[ext_resource type="AudioStream" path="res://sfx/music.wav" id="7_ngmvj"]
+
+[sub_resource type="Environment" id="Environment_few2t"]
+background_mode = 1
+background_color = Color(0.1, 0.12, 0.2, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.45, 0.45, 0.55, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ce6bd"]
+albedo_texture = ExtResource("2_tqj8g")
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_qo4vs"]
+size = Vector2(8, 8)
+subdivide_width = 3
+subdivide_depth = 3
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_h2v30"]
+albedo_color = Color(1, 0.78, 0.15, 1)
+emission_enabled = true
+emission = Color(0.35, 0.22, 0, 1)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_tm0au"]
+top_radius = 0.22
+bottom_radius = 0.22
+height = 0.06
+radial_segments = 12
+rings = 0
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_k6vvo"]
+bg_color = Color(0.2, 0.55, 0.3, 1)
+border_width_bottom = 2
+border_color = Color(0.5, 0.9, 0.55, 1)
+
+[node name="Juego" type="Node3D"]
+script = ExtResource("1_adyc7")
+
+[node name="Env" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_few2t")
+
+[node name="Sol" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, 0.409576, -0.286788, 0, 0.573576, 0.819152, 0.5, -0.709406, 0.496732, 0, 0, 0)
+
+[node name="Camara" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.743145, 0.669131, 0, -0.669131, 0.743145, 0, 5.2, 5.6)
+current = true
+fov = 60.0
+
+[node name="Suelo" type="MeshInstance3D" parent="."]
+material_override = SubResource("StandardMaterial3D_ce6bd")
+mesh = SubResource("PlaneMesh_qo4vs")
+
+[node name="Jugador" type="Node3D" parent="."]
+script = ExtResource("3_pjghm")
+velocidad = 2.5
+limite = 3.4
+
+[node name="CesiumMan" type="Node3D" parent="Jugador" instance=ExtResource("4_xwqpp")]
+transform = Transform3D(1.1, 0, 0, 0, 1.1, 0, 0, 0, 1.1, 0, 0, 0)
+
+[node name="Monedas" type="Node3D" parent="."]
+
+[node name="Moneda0" type="Node3D" parent="Monedas"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.5, 0.45, -1)
+script = ExtResource("5_fqndk")
+giro = 5.0
+
+[node name="Malla" type="MeshInstance3D" parent="Monedas/Moneda0"]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, -1, 0, 1, -4.37114e-08, 0, 0, 0)
+material_override = SubResource("StandardMaterial3D_h2v30")
+mesh = SubResource("CylinderMesh_tm0au")
+
+[node name="Moneda1" type="Node3D" parent="Monedas"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0.45, -1)
+script = ExtResource("5_fqndk")
+giro = 3.0
+
+[node name="Malla" type="MeshInstance3D" parent="Monedas/Moneda1"]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, -1, 0, 1, -4.37114e-08, 0, 0, 0)
+material_override = SubResource("StandardMaterial3D_h2v30")
+mesh = SubResource("CylinderMesh_tm0au")
+
+[node name="Moneda2" type="Node3D" parent="Monedas"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.5, 0.45, -1)
+script = ExtResource("5_fqndk")
+giro = 3.0
+
+[node name="Malla" type="MeshInstance3D" parent="Monedas/Moneda2"]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, -1, 0, 1, -4.37114e-08, 0, 0, 0)
+material_override = SubResource("StandardMaterial3D_h2v30")
+mesh = SubResource("CylinderMesh_tm0au")
+
+[node name="Moneda3" type="Node3D" parent="Monedas"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.5, 0.45, -1)
+script = ExtResource("5_fqndk")
+giro = 3.0
+
+[node name="Malla" type="MeshInstance3D" parent="Monedas/Moneda3"]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, -1, 0, 1, -4.37114e-08, 0, 0, 0)
+material_override = SubResource("StandardMaterial3D_h2v30")
+mesh = SubResource("CylinderMesh_tm0au")
+
+[node name="Moneda4" type="Node3D" parent="Monedas"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0.45, -1)
+script = ExtResource("5_fqndk")
+giro = 3.0
+
+[node name="Malla" type="MeshInstance3D" parent="Monedas/Moneda4"]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, -1, 0, 1, -4.37114e-08, 0, 0, 0)
+material_override = SubResource("StandardMaterial3D_h2v30")
+mesh = SubResource("CylinderMesh_tm0au")
+
+[node name="Moneda5" type="Node3D" parent="Monedas"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.5, 0.45, -1)
+script = ExtResource("5_fqndk")
+giro = 3.0
+
+[node name="Malla" type="MeshInstance3D" parent="Monedas/Moneda5"]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, -1, 0, 1, -4.37114e-08, 0, 0, 0)
+material_override = SubResource("StandardMaterial3D_h2v30")
+mesh = SubResource("CylinderMesh_tm0au")
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="Fondo" type="ColorRect" parent="UI"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+color = Color(0.08, 0.09, 0.14, 1)
+
+[node name="Cabecera" type="Panel" parent="UI"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_bottom = 26.0
+theme_override_styles/panel = SubResource("StyleBoxFlat_k6vvo")
+
+[node name="Titulo" type="Label" parent="UI/Cabecera"]
+layout_mode = 0
+offset_left = 8.0
+offset_top = 4.0
+offset_right = 268.0
+offset_bottom = 27.0
+theme_override_font_sizes/font_size = 13
+theme_override_colors/font_color = Color(1, 1, 1, 1)
+text = "Recoge monedas · GDScript en DS"
+
+[node name="Marcador" type="Label" parent="UI"]
+offset_left = 10.0
+offset_top = 36.0
+offset_right = 170.0
+offset_bottom = 64.0
+theme_override_font_sizes/font_size = 18
+theme_override_colors/font_color = Color(1, 0.85, 0.3, 1)
+text = "Monedas: 0"
+
+[node name="Reloj" type="Label" parent="UI"]
+offset_left = 176.0
+offset_top = 30.0
+offset_right = 246.0
+offset_bottom = 70.0
+theme_override_font_sizes/font_size = 30
+theme_override_colors/font_color = Color(0.8, 0.9, 1, 1)
+text = "30"
+horizontal_alignment = 2
+
+[node name="Mensaje" type="Label" parent="UI"]
+offset_left = 10.0
+offset_top = 78.0
+offset_right = 246.0
+offset_bottom = 118.0
+theme_override_font_sizes/font_size = 12
+theme_override_colors/font_color = Color(0.8, 0.85, 1, 1)
+text = "Cruceta: moverse"
+autowrap_mode = 3
+
+[node name="Reiniciar" type="Button" parent="UI"]
+offset_left = 60.0
+offset_top = 130.0
+offset_right = 196.0
+offset_bottom = 170.0
+theme_override_font_sizes/font_size = 15
+text = "Reiniciar"
+
+[node name="Fps" type="Label" parent="UI"]
+offset_left = 176.0
+offset_top = 174.0
+offset_right = 250.0
+offset_bottom = 197.0
+theme_override_font_sizes/font_size = 11
+theme_override_colors/font_color = Color(0.5, 1, 0.6, 1)
+text = "-- fps"
+horizontal_alignment = 2
+
+[node name="Moneda" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("6_ty0r8")
+
+[node name="Musica" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("7_ngmvj")
+volume_db = -6.0
+autoplay = true
+
+[connection signal="pressed" from="UI/Reiniciar" to="." method="_on_reiniciar_pressed"]

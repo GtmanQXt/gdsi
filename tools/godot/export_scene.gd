@@ -29,6 +29,10 @@ var ui_images := []
 var scene_path := ""
 var scene_root: Node
 var frame := 0
+var scripts := []          # [{path, source}]
+var script_ids := {}       # Script -> index
+var script_info := {}      # Node -> {script, vars}
+var connections := []      # [source Node, signal, target Node, method] made in the editor
 
 const UI_SIZE := Vector2i(256, 192)
 
@@ -52,6 +56,7 @@ func _init() -> void:
 		quit(1)
 		return
 	scene_root = packed.instantiate()
+	_take_scripts()
 	# keep animations at their rest pose: an autoplaying AnimationPlayer would move nodes before the export
 	for ap in scene_root.find_children("*", "AnimationPlayer", true, false):
 		ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
@@ -80,6 +85,12 @@ func _export() -> void:
 		var n: Dictionary = nodes[i]
 		if n.type == "AnimationPlayer":
 			anims.append_array(_export_player(n["_obj"], i))
+	for c in connections:
+		if node_index.has(c[0]) and node_index.has(c[2]):
+			var rec: Dictionary = nodes[node_index[c[0]]]
+			if not rec.has("connections"):
+				rec["connections"] = []
+			rec["connections"].append({"signal": c[1], "target": node_index[c[2]], "method": c[3]})
 	for n in nodes:
 		n.erase("_obj")
 	for f in fonts:
@@ -97,12 +108,76 @@ func _export() -> void:
 		"fonts": fonts,
 		"ui_images": ui_images,
 		"ui_size": [UI_SIZE.x, UI_SIZE.y],
+		"scripts": scripts,
+		"input_actions": _input_actions(),
 	}
 	var f := FileAccess.open(out_dir.path_join(scene_path.get_file().get_basename() + ".json"), FileAccess.WRITE)
 	f.store_string(JSON.stringify(doc, "  "))
 	f.close()
-	print("exported %d nodes, %d meshes, %d materials, %d textures, %d animations, %d sounds, %d fonts" % [
-		nodes.size(), meshes.size(), materials.size(), textures.size(), anims.size(), sounds.size(), fonts.size()])
+	print("exported %d nodes, %d meshes, %d materials, %d textures, %d animations, %d sounds, %d fonts, %d scripts" % [
+		nodes.size(), meshes.size(), materials.size(), textures.size(), anims.size(), sounds.size(), fonts.size(),
+		scripts.size()])
+
+
+# Scripts run on the DS, not here: they are recorded (with the values set in the inspector and the
+# signal connections made in the editor) and taken off the nodes before the scene enters the tree.
+func _take_scripts() -> void:
+	var all: Array[Node] = [scene_root]
+	all.append_array(scene_root.find_children("*", "", true, false))
+	for n in all:
+		for sig in n.get_signal_list():
+			for c in n.get_signal_connection_list(sig.name):
+				if c.flags & CONNECT_PERSIST and c.callable.get_object() is Node:
+					connections.append([n, String(sig.name), c.callable.get_object(), String(c.callable.get_method())])
+	for n in all:
+		var sc: Script = n.get_script()
+		if sc == null:
+			continue
+		if not script_ids.has(sc):
+			var path := sc.resource_path
+			if path == "" or path.contains("::"):
+				path = "%s (%s)" % [scene_path.get_file(), n.name]
+			script_ids[sc] = scripts.size()
+			scripts.append({"path": path.trim_prefix("res://"), "source": sc.source_code})
+		var vars := {}
+		for p in sc.get_script_property_list():
+			if p.usage & PROPERTY_USAGE_STORAGE:
+				var v = _script_value(n.get(p.name))
+				if v != null:
+					vars[p.name] = v
+		script_info[n] = {"script": script_ids[sc], "vars": vars}
+	for n in script_info:
+		n.set_script(null)
+
+
+func _script_value(v):
+	match typeof(v):
+		TYPE_BOOL, TYPE_INT, TYPE_FLOAT, TYPE_STRING:
+			return v
+		TYPE_STRING_NAME, TYPE_NODE_PATH:
+			return String(v)
+		TYPE_VECTOR3, TYPE_VECTOR3I:
+			return {"type": "Vector3", "v": [v.x, v.y, v.z]}
+		TYPE_VECTOR2, TYPE_VECTOR2I:
+			return {"type": "Vector2", "v": [v.x, v.y]}
+	return null
+
+
+func _input_actions() -> Dictionary:
+	var out := {}
+	for a in InputMap.get_actions():
+		var evs := []
+		for e in InputMap.action_get_events(a):
+			if e is InputEventJoypadButton:
+				evs.append({"joy": e.button_index})
+			elif e is InputEventJoypadMotion:
+				evs.append({"axis": e.axis, "dir": signf(e.axis_value)})
+			elif e is InputEventKey:
+				evs.append({"key": e.physical_keycode if e.physical_keycode != 0 else e.keycode})
+			elif e is InputEventMouseButton:
+				evs.append({"mouse": e.button_index})
+		out[String(a)] = evs
+	return out
 
 
 func _xform(n: Node3D) -> Dictionary:
@@ -173,6 +248,9 @@ func _walk(n: Node, parent: int) -> void:
 			rec["max_distance"] = n.max_distance
 	elif n is Control:
 		_export_control(n, rec)
+	if script_info.has(n):
+		rec["script"] = script_info[n].script
+		rec["script_vars"] = script_info[n].vars
 	var idx := nodes.size()
 	nodes.append(rec)
 	node_index[n] = idx

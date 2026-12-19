@@ -4,14 +4,14 @@
 #include <stdint.h>
 
 #define GSC_MAGIC 0x49534447u  // "GDSI"
-#define GSC_VERSION 3
+#define GSC_VERSION 4
 
 enum { NT_NODE, NT_NODE3D, NT_MESH, NT_CAMERA, NT_DIRLIGHT, NT_OMNILIGHT, NT_ANIMPLAYER, NT_SKELETON, NT_AUDIO, NT_AUDIO3D, NT_UI };
 enum { PROP_POSITION, PROP_ROTATION, PROP_SCALE, PROP_VISIBLE };
 enum { MF_UNSHADED = 1, MF_ALPHA = 2, MF_CULL_NONE = 4, MF_CULL_FRONT = 8, MF_VCOLOR = 16, MF_TEXTURED = 32 };
 enum { TXF_COLOR0_TRANSPARENT = 1 };
 enum { SEC_NODES, SEC_DRAWS, SEC_MATS, SEC_TEXS, SEC_ANIMS, SEC_TRACKS, SEC_KEYS, SEC_BONES, SEC_BINDS,
-       SEC_SOUNDS, SEC_UI, SEC_FONTS, SEC_GLYPHS, SEC_IMAGES, SEC_COUNT };
+       SEC_SOUNDS, SEC_UI, SEC_FONTS, SEC_GLYPHS, SEC_IMAGES, SEC_SCRIPT, SEC_COUNT };  // SEC_SCRIPT: one module, count = bytes
 enum { NF_VISIBLE = 1, NF_AUTOPLAY = 2 };
 enum { UI_CONTROL, UI_COLORRECT, UI_PANEL, UI_LABEL, UI_BUTTON, UI_TEXTURE };
 enum { UIF_WRAP = 1, UIF_STYLE = 2, UIF_PRESSED_STYLE = 4 };
@@ -137,7 +137,7 @@ typedef struct __attribute__((packed)) {
     uint32_t pixels;                            // rgb15, bit 15 set = opaque
 } GscImage;
 
-_Static_assert(sizeof(GscHeader) == 136, "header");
+_Static_assert(sizeof(GscHeader) == 144, "header");
 _Static_assert(sizeof(GscSound) == 16, "sound");
 _Static_assert(sizeof(GscUi) == 44, "ui");
 _Static_assert(sizeof(GscFont) == 8, "font");

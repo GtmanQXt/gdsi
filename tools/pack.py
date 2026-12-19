@@ -32,9 +32,10 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pack_ui_audio as uia
+import gdsc
 
 MAGIC = b"GDSI"
-VERSION = 3
+VERSION = 4
 
 NODE_TYPES = {"Node": 0, "Node3D": 1, "MeshInstance3D": 2, "Camera3D": 3,
               "DirectionalLight3D": 4, "OmniLight3D": 5, "AnimationPlayer": 6, "Skeleton3D": 7,
@@ -347,6 +348,50 @@ def convert_texture(path, tex_max):
     return w, h, fmt, flags, texels, pal15
 
 
+# ------------------------------------------------------------------ input
+# DS keys (libnds KEY_*)
+DS_KEYS = {"A": 1, "B": 2, "SELECT": 4, "START": 8, "RIGHT": 16, "LEFT": 32, "UP": 64, "DOWN": 128, "R": 256,
+           "L": 512, "X": 1024, "Y": 2048, "TOUCH": 4096}
+# Godot joypad buttons by position (Godot's A is the bottom face button, which is B on a DS)
+JOY_TO_DS = {0: "B", 1: "A", 2: "Y", 3: "X", 4: "SELECT", 6: "START", 9: "L", 10: "R", 11: "UP", 12: "DOWN",
+             13: "LEFT", 14: "RIGHT"}
+# keyboard keys (Godot Key codes) for projects that only map the keyboard
+KEY_TO_DS = {4194319: "LEFT", 4194320: "UP", 4194321: "RIGHT", 4194322: "DOWN", 87: "UP", 65: "LEFT", 83: "DOWN",
+             68: "RIGHT", 32: "A", 90: "A", 74: "A", 88: "B", 75: "B", 4194308: "B", 67: "X", 76: "X", 86: "Y",
+             73: "Y", 81: "L", 69: "R", 4194309: "START", 4194310: "START", 4194305: "SELECT", 4194306: "SELECT",
+             4194325: "SELECT"}
+# Godot's built-in ui_* actions, the way a DS player expects them
+UI_ACTIONS = {"ui_accept": "A", "ui_cancel": "B", "ui_select": "X", "ui_left": "LEFT", "ui_right": "RIGHT",
+              "ui_up": "UP", "ui_down": "DOWN", "ui_page_up": "L", "ui_page_down": "R", "ui_menu": "START"}
+
+
+def input_masks(actions):
+    out = {}
+    for name, evs in actions.items():
+        if name in UI_ACTIONS:
+            out[name] = DS_KEYS[UI_ACTIONS[name]]
+            continue
+        mask = 0
+        for e in evs:
+            key = None
+            if "joy" in e:
+                key = JOY_TO_DS.get(e["joy"])
+            elif "axis" in e:
+                key = {(0, -1): "LEFT", (0, 1): "RIGHT", (1, -1): "UP", (1, 1): "DOWN"}.get((e["axis"], int(e["dir"])))
+            elif "key" in e:
+                key = KEY_TO_DS.get(e["key"])
+            elif "mouse" in e:
+                key = "TOUCH" if e["mouse"] == 1 else None
+            if key:
+                mask |= DS_KEYS[key]
+        if name.startswith("ui_") and not mask:
+            continue
+        out[name] = mask
+    for name, key in UI_ACTIONS.items():
+        out.setdefault(name, DS_KEYS[key])
+    return out
+
+
 # ------------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser()
@@ -613,16 +658,29 @@ def main():
         anim_recs.append(struct.pack("<IhHiII", blob.string(a["name"]), a["player"], 1 if a["loop"] else 0,
                                      fx(a["length"]), first_track, len(a["tracks"])))
 
+    # scripts: one bytecode module (tools/gdsc.py)
+    script_mod = b""
+    if doc.get("scripts"):
+        insts = [(i, n["script"], n.get("script_vars", {})) for i, n in enumerate(doc["nodes"]) if "script" in n]
+        conns = [(i, c["signal"], c["target"], c["method"]) for i, n in enumerate(doc["nodes"])
+                 for c in n.get("connections", [])]
+        try:
+            script_mod = gdsc.build_module([(sc["path"], sc["source"]) for sc in doc["scripts"]], insts, conns,
+                                           input_masks(doc.get("input_actions", {})))
+        except gdsc.CompileError as e:
+            print("error: %s" % e)
+            sys.exit(1)
+
     # file: header, tables, blob
     sections = [node_recs, draw_recs, mat_recs, tex_recs, anim_recs, track_recs, key_recs, bone_recs, bind_recs,
-                sound_recs, ui_recs, fonts.recs, fonts.glyphs, image_recs]
+                sound_recs, ui_recs, fonts.recs, fonts.glyphs, image_recs, script_mod]
     hdr_size = 4 + 4 + 12 + len(sections) * 8 + 4
     out = bytearray()
     table = []
     off = hdr_size
     payload = bytearray()
     for sec in sections:
-        data = b"".join(sec)
+        data = sec if isinstance(sec, bytes) else b"".join(sec)   # bytes: the count is its size
         table.append((len(sec), off + len(payload)))
         payload += data
         while len(payload) % 4:
@@ -647,6 +705,9 @@ def main():
                  len(image_recs)))
     if audio_bytes > 1024 * 1024:
         print("warning: %.1f MB of audio; a DS (not DSi) has 4 MB of RAM in all" % (audio_bytes / 1048576))
+    if script_mod:
+        print("  %d scripts on %d nodes: %.1f KB of bytecode" % (len(doc["scripts"]),
+              sum(1 for n in doc["nodes"] if "script" in n), len(script_mod) / 1024))
     if drawn > 2048:
         print("warning: more than 2048 triangles; the DS will drop polygons")
 

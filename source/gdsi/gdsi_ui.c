@@ -310,3 +310,10 @@ void gdsi_ui_set_visible(GdsiScene *s, int node, bool visible)
     s->state[node].visible = visible;
     s->uiDirty = true;
 }
+
+const char *gdsi_ui_get_text(const GdsiScene *s, int node)
+{
+    if (node < 0 || node >= s->nodeCount || s->nodes[node].type != NT_UI)
+        return NULL;
+    return node_text(s, node);
+}

@@ -64,6 +64,9 @@ int main(int argc, char **argv)
     for (;;) {
         scanKeys();
         u32 down = keysDown(), held = keysHeld();
+        bool viewer = !s->vm;   // with scripts the game is in charge of the keys and the buttons
+        if (!viewer)
+            held = down = 0;
         if (held & (KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN | KEY_L | KEY_R))
             orbit = cam >= 0;
         if (held & KEY_LEFT) yaw -= degreesToAngle(2);
@@ -78,14 +81,14 @@ int main(int argc, char **argv)
             s = gdsi_load(GDSI_SCENE);
         }
         gdsi_ui_update(s);
-        int clicked = gdsi_ui_clicked(s);
+        int clicked = viewer ? gdsi_ui_clicked(s) : -1;
         if (clicked >= 0) {
             const GscUi *u = &s->ui[s->nodes[clicked].extra[0]];
             if (u->text != 0xFFFFFFFFu && gdsi_play(s, (const char *)s->blob + u->text))
                 anim = gdsi_find_anim(s, (const char *)s->blob + u->text);
             gdsi_sound_play(s, click);
         }
-        if ((down & KEY_SELECT) && s->animCount) {
+        if ((down & KEY_SELECT) && s->animCount && viewer) {
             anim = (anim + 1) % s->animCount;
             gdsi_play(s, (const char *)s->blob + s->anims[anim].name);
         }

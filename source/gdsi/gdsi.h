@@ -65,6 +65,10 @@ typedef struct GdsiScene {
     int streamUnderruns;     // times the stream fell behind the channel
     int streamStartLag;      // samples soundPlaySample() took to start the stream's channel
 
+    // GDScript (gds_vm.c, gds_bind.c): NULL when the scene has no scripts
+    struct GdsVm *vm;
+    int32_t (*euler)[7];     // per node: rotation in radians (f32) as scripts last saw it, and that quaternion
+
     // UI on the touch screen
     bool hasUi, uiDirty;
     uint32_t uiVisHash;
@@ -93,6 +97,10 @@ int gdsi_find_anim(const GdsiScene *s, const char *name);
 // starts an animation on its AnimationPlayer (replacing what that player was playing)
 bool gdsi_play(GdsiScene *s, const char *name);
 void gdsi_stop(GdsiScene *s, const char *name);
+// the same, on one AnimationPlayer node (for scripts: $AnimationPlayer.play("Run"))
+bool gdsi_play_on(GdsiScene *s, int player, const char *name);
+void gdsi_stop_player(GdsiScene *s, int player);
+bool gdsi_player_playing(const GdsiScene *s, int player);
 
 // set a node's local transform from game code (f32)
 void gdsi_set_position(GdsiScene *s, int node, int32_t x, int32_t y, int32_t z);
@@ -110,6 +118,7 @@ void gdsi_ui_update(GdsiScene *s);
 int gdsi_ui_clicked(const GdsiScene *s);   // the Button released this frame, -1 if none
 void gdsi_ui_set_text(GdsiScene *s, int node, const char *text);
 void gdsi_ui_set_visible(GdsiScene *s, int node, bool visible);
+const char *gdsi_ui_get_text(const GdsiScene *s, int node);   // NULL if the node has no text
 
 // bone of a Skeleton3D node by name, as an index for gdsi_bone(); -1 if missing
 int gdsi_find_bone(const GdsiScene *s, int skeleton, const char *name);
@@ -118,3 +127,10 @@ GdsiBoneState *gdsi_bone(GdsiScene *s, int skeleton, int bone);
 // fixed point helpers
 void gdsi_quat_to_m4x3(const int32_t q[4], const int32_t scale[3], const int32_t pos[3], m4x3 *out);
 void gdsi_mul4x3(const m4x3 *a, const m4x3 *b, m4x3 *out);  // out = a then b (row vectors)
+void gdsi_quat_mul(const int32_t a[4], const int32_t b[4], int32_t out[4]);
+
+// scripts (gds_bind.c): called by gdsi_load / gdsi_update / gdsi_free
+void gdsi_scripts_load(GdsiScene *s);
+void gdsi_scripts_update(GdsiScene *s, int32_t dt);
+void gdsi_scripts_free(GdsiScene *s);
+void gdsi_scripts_anim_finished(GdsiScene *s, int player, const char *anim);

@@ -61,7 +61,7 @@ static void quat_normalize(int32_t q[4])
         q[i] = divf32(q[i], len);
 }
 
-static void quat_mul(const int32_t a[4], const int32_t b[4], int32_t o[4])
+void gdsi_quat_mul(const int32_t a[4], const int32_t b[4], int32_t o[4])
 {
     int32_t r[4];
     r[0] = FMUL(a[3], b[0]) + FMUL(a[0], b[3]) + FMUL(a[1], b[2]) - FMUL(a[2], b[1]);
@@ -188,6 +188,7 @@ GdsiScene *gdsi_load(const char *path)
         if ((n->type == NT_AUDIO || n->type == NT_AUDIO3D) && (n->flags & NF_AUTOPLAY))
             gdsi_sound_play(s, i);
     }
+    gdsi_scripts_load(s);    // runs _ready
     gdsi_update(s, 0);
     return s;
 }
@@ -198,6 +199,7 @@ void gdsi_free(GdsiScene *s)
         return;
     if (s->texCount)
         glDeleteTextures(s->texCount, s->texNames);
+    gdsi_scripts_free(s);
     gdsi_stream_stop(s);
     for (int i = 0; i < s->nodeCount; i++) {
         if (s->voice[i] >= 0)
@@ -260,6 +262,38 @@ bool gdsi_play(GdsiScene *s, const char *name)
     return true;
 }
 
+bool gdsi_play_on(GdsiScene *s, int player, const char *name)
+{
+    for (int i = 0; i < s->animCount; i++)
+        if (s->anims[i].player == player && !strcmp(str(s, s->anims[i].name), name)) {
+            gdsi_stop_player(s, player);
+            for (int p = 0; p < GDSI_MAX_PLAYING; p++)
+                if (s->play[p].anim < 0) {
+                    s->play[p].anim = i;
+                    s->play[p].time = 0;
+                    s->play[p].speed = ONE;
+                    return true;
+                }
+            return false;
+        }
+    return false;
+}
+
+void gdsi_stop_player(GdsiScene *s, int player)
+{
+    for (int p = 0; p < GDSI_MAX_PLAYING; p++)
+        if (s->play[p].anim >= 0 && s->anims[s->play[p].anim].player == player)
+            s->play[p].anim = -1;
+}
+
+bool gdsi_player_playing(const GdsiScene *s, int player)
+{
+    for (int p = 0; p < GDSI_MAX_PLAYING; p++)
+        if (s->play[p].anim >= 0 && s->anims[s->play[p].anim].player == player)
+            return true;
+    return false;
+}
+
 void gdsi_stop(GdsiScene *s, const char *name)
 {
     int a = gdsi_find_anim(s, name);
@@ -282,8 +316,8 @@ void gdsi_set_rotation_euler(GdsiScene *s, int node, int pitch, int yaw, int rol
     int32_t qx[4] = { sinLerp(pitch / 2), 0, 0, cosLerp(pitch / 2) };
     int32_t qz[4] = { 0, 0, sinLerp(roll / 2), cosLerp(roll / 2) };
     int32_t t[4];
-    quat_mul(qy, qx, t);
-    quat_mul(t, qz, s->state[node].rot);
+    gdsi_quat_mul(qy, qx, t);
+    gdsi_quat_mul(t, qz, s->state[node].rot);
 }
 
 int gdsi_find_bone(const GdsiScene *s, int skeleton, const char *name)
@@ -450,6 +484,7 @@ void gdsi_update(GdsiScene *s, int32_t dt)
 {
     s->clock += dt;
     gdsi_stream_update(s);
+    gdsi_scripts_update(s, dt);   // _process(delta), then the animations
     for (int p = 0; p < GDSI_MAX_PLAYING; p++) {
         GdsiPlayback *pb = &s->play[p];
         if (pb->anim < 0)
@@ -464,8 +499,11 @@ void gdsi_update(GdsiScene *s, int32_t dt)
         }
         for (uint32_t t = 0; t < a->trackCount; t++)
             apply_track(s, &s->tracks[a->firstTrack + t], pb->time);
-        if (!a->loop && pb->time >= a->length)
+        if (!a->loop && pb->time >= a->length) {
             pb->anim = -1;
+            if (s->vm)
+                gdsi_scripts_anim_finished(s, a->player, str(s, a->name));
+        }
     }
     // nodes are stored parents first
     for (int i = 0; i < s->nodeCount; i++) {

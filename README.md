@@ -18,6 +18,7 @@ JSON ──(tools/pack.py)──▶ nitrofs/scenes/*.gsc ──(source/gdsi, lib
 | `tools/godot/export_scene.gd` | Recorre la escena y vuelca nodos, mallas, materiales, texturas y animaciones. |
 | `tools/pack.py` | Lo pasa a punto fijo 20.12, compila cada superficie a una *display list* GX empaquetada, simplifica mallas para no pasar el límite de polígonos, convierte texturas a formatos de la DS e integra la luz ambiente en la emisión. |
 | `source/gdsi/` | Runtime en C: carga el `.gsc`, sube texturas a VRAM, reproduce animaciones (interpolación lineal, *nlerp* para rotaciones), calcula matrices en punto fijo y dibuja con `glCallList`. |
+| `tools/gdsc.py` y `source/gdsi/gds_*.c` | Compilador de GDScript a *bytecode* y máquina virtual que lo ejecuta en la DS. |
 | `source/main.c` | Visor de ejemplo: escena arriba y estadísticas abajo. |
 
 ### Qué soporta de Godot
@@ -31,6 +32,7 @@ JSON ──(tools/pack.py)──▶ nitrofs/scenes/*.gsc ──(source/gdsi, lib
 - `Skeleton3D` + mallas con *skin* (ver abajo).
 - `AudioStreamPlayer` y `AudioStreamPlayer3D` (WAV, OGG o MP3, con bucle) y UI con `Control`, `Label`, `Button`,
   `ColorRect`, `TextureRect`, `Panel` y contenedores (ver «UI y audio»).
+- Scripts en un subconjunto de GDScript (ver «Scripts en GDScript»).
 
 ### Mallas con esqueleto
 
@@ -172,6 +174,99 @@ la reproduce (y hace sonar el `AudioStreamPlayer` llamado `Click`), y un `Label`
 Los sonidos de la demo (`demo/sfx`) se generan con `tools/make_demo_sounds.py`, que escribe los bucles en el WAV para
 que Godot los lea.
 
+### Scripts en GDScript
+
+Los nodos pueden llevar scripts escritos en un **subconjunto de GDScript**. El exportador los saca de la escena,
+`tools/gdsc.py` los compila a *bytecode* y la ROM los ejecuta con una máquina virtual pequeña en C
+(`source/gdsi/gds_vm.c`), con los nombres enlazados a los nodos del motor (`source/gdsi/gds_bind.c`).
+Así se puede escribir la lógica del juego sin tocar C.
+
+![Juego de ejemplo con scripts en DeSmuME](docs/game.png)
+
+La demo (`demo/game.tscn`, generada con `demo/build_game.gd`) es un juego original: recoger monedas en 30 segundos.
+Sus scripts están en `demo/scripts/`:
+
+```gdscript
+extends Node3D
+
+@export var velocidad := 5.0
+@onready var anim = $Modelo/AnimationPlayer
+
+func _process(delta):
+    var dir = Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+    position += Vector3(dir.x, 0, dir.y) * velocidad * delta
+    if dir.length() > 0:
+        rotation.y = atan2(dir.x, dir.y)
+        if not anim.is_playing():
+            anim.play("Animation")
+    else:
+        anim.stop()
+```
+
+**Qué funciona.**
+
+- `var`, `const`, `enum` y `signal`, con `@export` (se respetan los valores puestos en el inspector) y `@onready`.
+- Tipos: `int`, `float`, `bool`, `String`, `Vector2`, `Vector3`, `Array` y nodos, con anotaciones de tipo.
+- Funciones con argumentos por defecto.
+- Control de flujo: `if`/`elif`/`else`, `while`, `for` (sobre `range`, arrays, cadenas y enteros) y `match` con
+  patrones literales y `_`.
+- Operadores: ternario, `in`/`not in`, `**`, operadores de bits y `%` para dar formato (`"%02d" % n`).
+- `_ready` y `_process(delta)` en el mismo orden que Godot (`_ready` primero en los hijos).
+- `$Ruta/A/Nodo`, `get_node`, `get_parent`, `get_children`, `queue_free` y `emit_signal`.
+- Señales: las conexiones hechas en el editor y las hechas con `connect`.
+  - `pressed` de los `Button`.
+  - `animation_finished` de los `AnimationPlayer`.
+- Propiedades `position`, `rotation`, `rotation_degrees`, `scale`, `visible`, `text` y `name`.
+- Métodos `rotate_x/y/z`, `translate`, `show`, `hide`, `play`, `stop` e `is_playing`.
+- `Input`: `is_action_pressed`, `is_action_just_pressed`, `is_action_just_released`, `get_axis` y `get_vector`.
+- Funciones globales habituales: `print`, `str`, `abs`, `clamp`, `lerp`, `sin`, `cos`, `atan2`, `sqrt`, `randi`,
+  `randf_range`, `deg_to_rad`, `min`, `max` y similares.
+- Métodos de `Array`, `String` y vectores (`append`, `size`, `find`, `normalized`, `dot`, `distance_to`...).
+
+**Qué no funciona (todavía).** El compilador da un error claro en español si encuentra:
+
+- `await`/`yield`, diccionarios, lambdas, clases internas, `static`, `super` e `is`.
+- `preload`/`load`, *setters*/*getters* y nodos `%Únicos`.
+- Patrones `var` y `when` en `match`.
+
+**Precisión.** Los `float` son de punto fijo 20.12: unos 3 decimales y un rango de ±524288. Los `int` son de 32 bits.
+
+**Errores en tiempo de ejecución.** Se muestran en rojo en la pantalla de abajo como `script.gd:línea: error en
+función(): mensaje`. Solo se cancela esa llamada y el juego sigue.
+
+**Rendimiento.** Los scripts de la demo (8 nodos) tardan unos 1,5–1,7 ms por fotograma en una DS (67 MHz). El juego
+va a unos 58 fps.
+
+**Mandos.** Las acciones del *Input Map* del proyecto se traducen a los botones de la DS:
+
+| Godot | DS |
+|---|---|
+| Flechas, WASD, cruceta y stick izquierdo del mando | Cruceta |
+| Espacio, Z, J, botón 1 del mando | A |
+| X, K, Retroceso, botón 0 | B |
+| C, L, botón 3 | X |
+| V, I, botón 2 | Y |
+| Q, botón 9 / E, botón 10 | L / R |
+| Intro, botón 6 | START |
+| Esc, Tab, Mayús, botón 4 | SELECT |
+| Botón izquierdo del ratón | Toque en la pantalla |
+
+Las acciones de serie (`ui_accept`, `ui_cancel`, `ui_left`...) ya vienen asignadas.
+
+Cuando la escena tiene scripts, el visor no usa los botones (ni la cámara orbital ni el cambio de animación).
+
+Para comprobar un script sin compilar la ROM:
+
+```bash
+python3 tools/gdsc.py --check demo/scripts/*.gd
+```
+
+Las pruebas de la máquina virtual se ejecutan en el PC, con gcc:
+
+```bash
+python3 tests/gds/run_tests.py
+```
+
 ### Límites del hardware que el empaquetador tiene en cuenta
 
 - **2048 polígonos y 6144 vértices por frame.** `--tri-budget` (1800 por defecto) simplifica las mallas con
@@ -190,12 +285,14 @@ pip install pillow meshoptimizer
 ```
 
 ```bash
-godot --headless --path demo --script res://build_demo.gd
+godot --headless --path demo --script res://build_game.gd
 ```
 
 ```bash
-make scene GODOT=godot PROJECT=demo SCENE=main.tscn
+make scene GODOT=godot PROJECT=demo SCENE=game.tscn
 ```
+
+(`build_demo.gd` y `SCENE=main.tscn` generan la escena de antes, sin scripts.)
 
 ```bash
 make docker
@@ -221,4 +318,4 @@ Para usar tu propia escena, apunta `PROJECT` a la carpeta de tu proyecto de Godo
 - Mezcla de pesos en las uniones (vértices intermedios por CPU solo donde hace falta).
 - UI también en la pantalla de arriba (sobre el 3D) y más nodos de UI (`ProgressBar`, `LineEdit`...).
 - *Culling* por *frustum* y LOD para escenas más grandes.
-- API de scripts para la lógica del juego (callbacks en C por nodo).
+- Más GDScript: `await`, diccionarios, lambdas y señales de más nodos (`Area3D`, `Timer`...).
