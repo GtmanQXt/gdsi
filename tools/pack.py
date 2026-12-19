@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""GDSi packer: Godot scene JSON (tools/godot/export_scene.gd) -> .gsc binary for the DS / DSi.
+
+    python3 tools/pack.py <scene.json> <out.gsc> [--tex-max 128] [--tri-budget 1800]
+
+What it does for the old hardware:
+  * positions, rotations, scales and animation keys become 20.12 fixed point (the ARM9 has no FPU)
+  * each mesh surface is compiled to a packed GX display list (BEGIN_VTXS / TEXCOORD / NORMAL /
+    VTX_16), ready to DMA into the geometry FIFO with glCallList()
+  * meshes are simplified (meshoptimizer, if installed) until the scene fits the polygon budget:
+    the DS 3D engine holds at most 2048 polygons / 6144 vertices per frame
+  * textures are resized to a power of two (max --tex-max) and converted to the DS formats:
+    256-colour palette, palette with colour 0 transparent, or A3I5 for translucency
+  * ambient light is folded into the material emission (the DS has no global ambient term)
+
+The layout must match source/gdsi/format.h. All little endian.
+"""
+import argparse, json, math, os, struct, sys
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+try:
+    import meshoptimizer as mo
+except ImportError:
+    mo = None
+from PIL import Image
+
+MAGIC = b"GDSI"
+VERSION = 1
+
+NODE_TYPES = {"Node": 0, "Node3D": 1, "MeshInstance3D": 2, "Camera3D": 3,
+              "DirectionalLight3D": 4, "OmniLight3D": 5, "AnimationPlayer": 6}
+PROPS = {"position": 0, "rotation": 1, "scale": 2, "visible": 3}
+
+# material flags (format.h)
+MF_UNSHADED, MF_ALPHA, MF_CULL_NONE, MF_CULL_FRONT, MF_VCOLOR, MF_TEXTURED = (1 << i for i in range(6))
+# texture formats: values are libnds GL_TEXTURE_TYPE_ENUM
+TF_A3I5, TF_RGB16, TF_RGB256 = 1, 3, 4
+TXF_COLOR0_TRANSPARENT = 1
+
+V16_MAX = 7.99          # VTX_16 holds 4.12 fixed: -8 .. +8
+
+
+def fx(v):
+    return int(round(v * 4096))
+
+
+def clamp(v, lo, hi):
+    return lo if v < lo else hi if v > hi else v
+
+
+def rgb15(c):
+    r, g, b = (clamp(int(round(x * 31)), 0, 31) for x in c[:3])
+    return r | (g << 5) | (b << 10)
+
+
+def srgb_to_linear_ish(c):
+    return c  # Godot colours are already what the artist sees; the DS output is not gamma corrected
+
+
+class Blob:
+    def __init__(self):
+        self.data = bytearray()
+        self.strings = {}
+
+    def align(self, n=4):
+        while len(self.data) % n:
+            self.data.append(0)
+
+    def add(self, b, align=4):
+        self.align(align)
+        off = len(self.data)
+        self.data += b
+        return off
+
+    def string(self, s):
+        if s not in self.strings:
+            self.strings[s] = self.add(s.encode("utf-8") + b"\0", 1)
+        return self.strings[s]
+
+
+# ------------------------------------------------------------------ geometry
+def surface_tris(s):
+    n = len(s["positions"]) // 3
+    idx = s.get("indices") or list(range(n))
+    tris = [tuple(idx[i:i + 3]) for i in range(0, len(idx) - len(idx) % 3, 3)]
+    # Godot winds front faces clockwise; the DS (like OpenGL) culls by counter-clockwise front faces
+    return [(a, c, b) for a, b, c in tris]
+
+
+def simplify(s, tris, target):
+    if mo is None or np is None or len(tris) <= target:
+        return tris
+    pos = np.array(s["positions"], dtype=np.float32).reshape(-1, 3)
+    idx = np.array(tris, dtype=np.uint32).reshape(-1)
+    out = np.zeros_like(idx)
+    try:
+        n = mo.simplify(out, idx, pos, len(idx), len(pos), pos.itemsize * 3, target * 3, 0.05)
+    except Exception:
+        return tris
+    out = out[:n]
+    return [tuple(int(x) for x in out[i:i + 3]) for i in range(0, n, 3)]
+
+
+class DList:
+    """Packed GX command list: one word holds up to four command ids, their parameters follow."""
+    BEGIN, END, COLOR, NORMAL, TEXCOORD, VTX16 = 0x40, 0x41, 0x20, 0x21, 0x22, 0x23
+
+    def __init__(self):
+        self.cmds = []  # (id, [params])
+
+    def cmd(self, c, *params):
+        self.cmds.append((c, list(params)))
+
+    def pack(self):
+        words = []
+        for i in range(0, len(self.cmds), 4):
+            group = self.cmds[i:i + 4]
+            head = 0
+            for j, (c, _) in enumerate(group):
+                head |= c << (8 * j)
+            words.append(head)
+            for _, p in group:
+                words += p
+        return struct.pack("<I", len(words)) + struct.pack("<%dI" % len(words), *[w & 0xFFFFFFFF for w in words])
+
+
+def n10(v):
+    return clamp(int(round(v * 511)), -512, 511) & 0x3FF
+
+
+def build_dlist(s, tris, mat, tex_size, lit, inv_scale):
+    pos = s["positions"]
+    nrm = s.get("normals")
+    uv = s.get("uv")
+    col = s.get("colors")
+    d = DList()
+    d.cmd(DList.BEGIN, 0)  # triangles
+    tw, th = tex_size if tex_size else (0, 0)
+    for tri in tris:
+        for i in tri:
+            if tex_size and uv:
+                u = clamp(int(round(uv[2 * i] * tw * 16)), -32768, 32767) & 0xFFFF
+                v = clamp(int(round(uv[2 * i + 1] * th * 16)), -32768, 32767) & 0xFFFF
+                d.cmd(DList.TEXCOORD, u | (v << 16))
+            if lit and nrm:
+                nx, ny, nz = nrm[3 * i:3 * i + 3]
+                d.cmd(DList.NORMAL, n10(nx) | (n10(ny) << 10) | (n10(nz) << 20))
+            elif not lit and col and mat and (mat["flags"] & MF_VCOLOR):
+                a = mat["albedo"]
+                d.cmd(DList.COLOR, rgb15([col[3 * i] * a[0], col[3 * i + 1] * a[1], col[3 * i + 2] * a[2]]))
+            x, y, z = (clamp(fx(c * inv_scale), -32768, 32767) & 0xFFFF for c in pos[3 * i:3 * i + 3])
+            d.cmd(DList.VTX16, x | (y << 16), z)
+    d.cmd(DList.END)
+    return d.pack()
+
+
+# ------------------------------------------------------------------ textures
+def pow2_floor(n, lo=8, hi=1024):
+    p = lo
+    while p * 2 <= n and p * 2 <= hi:
+        p *= 2
+    return p
+
+
+def convert_texture(path, tex_max):
+    img = Image.open(path).convert("RGBA")
+    w, h = pow2_floor(img.width, hi=tex_max), pow2_floor(img.height, hi=tex_max)
+    img = img.resize((w, h), Image.LANCZOS)
+    alpha = img.getchannel("A")
+    amin, amax = alpha.getextrema()
+    hist = alpha.histogram()
+    partial = sum(hist[16:240])
+    flags = 0
+    if amin >= 240:                     # opaque: 256 colours
+        q = img.convert("RGB").quantize(256, method=Image.MEDIANCUT, dither=Image.NONE)
+        pal = q.getpalette()[:256 * 3]
+        texels = bytes(q.get_flattened_data() if hasattr(q, "get_flattened_data") else q.getdata())
+        fmt, ncol = TF_RGB256, 256
+    elif partial < w * h * 0.02:        # cut-out: colour 0 is transparent
+        q = img.convert("RGB").quantize(255, method=Image.MEDIANCUT, dither=Image.NONE)
+        src = q.get_flattened_data() if hasattr(q, "get_flattened_data") else q.getdata()
+        a = alpha.get_flattened_data() if hasattr(alpha, "get_flattened_data") else alpha.getdata()
+        texels = bytes(0 if a[i] < 128 else src[i] + 1 for i in range(w * h))
+        pal = [0, 0, 0] + q.getpalette()[:255 * 3]
+        fmt, ncol, flags = TF_RGB256, 256, TXF_COLOR0_TRANSPARENT
+    else:                               # translucent: 32 colours, 3 alpha bits
+        q = img.convert("RGB").quantize(32, method=Image.MEDIANCUT, dither=Image.NONE)
+        src = q.get_flattened_data() if hasattr(q, "get_flattened_data") else q.getdata()
+        a = alpha.get_flattened_data() if hasattr(alpha, "get_flattened_data") else alpha.getdata()
+        texels = bytes(src[i] | ((a[i] * 7 + 127) // 255) << 5 for i in range(w * h))
+        pal = q.getpalette()[:32 * 3]
+        fmt, ncol = TF_A3I5, 32
+    pal = pal + [0] * (ncol * 3 - len(pal))
+    pal15 = struct.pack("<%dH" % ncol, *[rgb15([pal[3 * i] / 255, pal[3 * i + 1] / 255, pal[3 * i + 2] / 255]) for i in range(ncol)])
+    return w, h, fmt, flags, texels, pal15
+
+
+# ------------------------------------------------------------------ main
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("scene_json")
+    ap.add_argument("out")
+    ap.add_argument("--tex-max", type=int, default=128)
+    ap.add_argument("--tri-budget", type=int, default=1800)
+    args = ap.parse_args()
+
+    base = os.path.dirname(os.path.abspath(args.scene_json))
+    doc = json.load(open(args.scene_json))
+    env = doc.get("environment", {})
+    ambient = env.get("ambient", [0.2, 0.2, 0.2])
+    blob = Blob()
+
+    # textures
+    tex_recs, tex_sizes = [], []
+    for t in doc["textures"]:
+        p = os.path.join(base, t["file"])
+        if not os.path.exists(p):
+            tex_recs.append(struct.pack("<HHHHIIIHH", 8, 8, 0, 0, 0, 0, 0, 0, 0))
+            tex_sizes.append(None)
+            continue
+        w, h, fmt, flags, texels, pal = convert_texture(p, args.tex_max)
+        toff = blob.add(texels)
+        poff = blob.add(pal)
+        tex_recs.append(struct.pack("<HHHHIIIHH", w, h, fmt, flags, toff, len(texels), poff, len(pal) // 2, 0))
+        tex_sizes.append((w, h))
+
+    # materials
+    mats, mat_recs = [], []
+    for m in doc["materials"]:
+        flags = 0
+        if m["unshaded"]: flags |= MF_UNSHADED
+        if m["alpha"]: flags |= MF_ALPHA
+        if m["cull"] == "none": flags |= MF_CULL_NONE
+        if m["cull"] == "front": flags |= MF_CULL_FRONT
+        if m["vertex_color"]: flags |= MF_VCOLOR
+        if m["texture"] >= 0 and tex_sizes[m["texture"]]: flags |= MF_TEXTURED
+        a = m["albedo"]
+        em = [m["emission"][i] + a[i] * ambient[i] for i in range(3)]
+        alpha = clamp(int(round(a[3] * 31)), 1, 31) if m["alpha"] else 31
+        mats.append({"flags": flags, "albedo": a, "texture": m["texture"] if flags & MF_TEXTURED else -1})
+        mat_recs.append(struct.pack("<HHHHhBB", rgb15(a), rgb15(em), 0, flags, mats[-1]["texture"], alpha, 0))
+    default_mat = len(mats)
+    mats.append({"flags": 0, "albedo": [1, 1, 1, 1], "texture": -1})
+    mat_recs.append(struct.pack("<HHHHhBB", rgb15([0.8] * 3), rgb15([0.8 * x for x in ambient]), 0, 0, -1, 31, 0))
+
+    # polygon budget: count what every visible mesh node draws, then simplify proportionally
+    use = {}
+    for n in doc["nodes"]:
+        if n["type"] == "MeshInstance3D":
+            use[n["mesh"]] = use.get(n["mesh"], 0) + 1
+    total = 0
+    for mi, cnt in use.items():
+        for s in doc["meshes"][mi]["surfaces"]:
+            total += len(surface_tris(s)) * cnt
+    ratio = min(1.0, args.tri_budget / total) if total else 1.0
+    if ratio < 1.0 and mo is None:
+        print("warning: %d triangles > budget %d and meshoptimizer is not installed" % (total, args.tri_budget))
+
+    # meshes -> per (surface, material) display lists
+    dl_cache = {}
+    mesh_info = []  # per mesh: (scale, [(surface tris, surf)])
+    drawn = 0
+    for mi, mesh in enumerate(doc["meshes"]):
+        maxabs = max([abs(v) for s in mesh["surfaces"] for v in s["positions"]] or [1.0])
+        scale = max(1.0, maxabs / V16_MAX)
+        surfs = []
+        for s in mesh["surfaces"]:
+            tris = surface_tris(s)
+            if ratio < 1.0:
+                tris = simplify(s, tris, max(12, int(len(tris) * ratio)))
+            surfs.append((s, tris))
+            drawn += len(tris) * use.get(mi, 0)
+        mesh_info.append((scale, surfs))
+
+    def dlist_for(mi, si, mat_id):
+        mat = mats[mat_id]
+        lit = not (mat["flags"] & MF_UNSHADED)
+        tsize = tex_sizes[mat["texture"]] if mat["texture"] >= 0 else None
+        key = (mi, si, tsize, lit, mat["flags"] & MF_VCOLOR, tuple(mat["albedo"]) if mat["flags"] & MF_VCOLOR else None)
+        if key not in dl_cache:
+            scale, surfs = mesh_info[mi]
+            s, tris = surfs[si]
+            dl_cache[key] = (blob.add(build_dlist(s, tris, mat, tsize, lit, 1.0 / scale)), len(tris))
+        return dl_cache[key]
+
+    # nodes
+    draw_recs, node_recs = [], []
+    for n in doc["nodes"]:
+        t = NODE_TYPES.get(n["type"], 0)
+        pos = n.get("pos", [0, 0, 0])
+        rot = n.get("rot", [0, 0, 0, 1])
+        scl = n.get("scale", [1, 1, 1])
+        flags = 1 if n.get("visible", True) else 0
+        extra = [0, 0, 0, 0]
+        first_draw, ndraw = len(draw_recs), 0
+        if t == 2:
+            mi = n["mesh"]
+            scale, surfs = mesh_info[mi]
+            extra[0] = fx(scale)
+            for si, (s, tris) in enumerate(surfs):
+                ov = n["materials"][si] if si < len(n["materials"]) else -1
+                mat_id = ov if ov >= 0 else (s["material"] if s["material"] >= 0 else default_mat)
+                off, ntri = dlist_for(mi, si, mat_id)
+                draw_recs.append(struct.pack("<IhH", off, mat_id, min(ntri, 65535)))
+                ndraw += 1
+        elif t == 3:
+            extra = [fx(n["fov"]), fx(n["near"]), fx(n["far"]), 1 if n["current"] else 0]
+        elif t in (4, 5):
+            c = [n["color"][i] * n["energy"] for i in range(3)]
+            extra = [rgb15(c), fx(n.get("range", 0)), 0, 0]
+        elif t == 6:
+            extra = [blob.string(n.get("autoplay", "")), 0, 0, 0]
+        node_recs.append(struct.pack("<IhBB3i4i3iHH4i", blob.string(n["name"]), n["parent"], t, flags,
+                                     *[fx(v) for v in pos], *[fx(v) for v in rot], *[fx(v) for v in scl],
+                                     first_draw, ndraw, *extra))
+
+    # animations
+    anim_recs, track_recs, key_recs = [], [], []
+    for a in doc["animations"]:
+        first_track = len(track_recs)
+        for tr in a["tracks"]:
+            first_key = len(key_recs)
+            for k in tr["keys"]:
+                v = list(k["v"]) + [0] * (4 - len(k["v"]))
+                key_recs.append(struct.pack("<i4i", fx(k["t"]), *[fx(x) for x in v]))
+            track_recs.append(struct.pack("<hBBII", tr["node"], PROPS[tr["prop"]], 0 if tr["interp"] == 0 else 1,
+                                          first_key, len(tr["keys"])))
+        anim_recs.append(struct.pack("<IhHiII", blob.string(a["name"]), a["player"], 1 if a["loop"] else 0,
+                                     fx(a["length"]), first_track, len(a["tracks"])))
+
+    # file: header, tables, blob
+    sections = [node_recs, draw_recs, mat_recs, tex_recs, anim_recs, track_recs, key_recs]
+    hdr_size = 4 + 4 + 12 + len(sections) * 8 + 4
+    out = bytearray()
+    table = []
+    off = hdr_size
+    payload = bytearray()
+    for sec in sections:
+        data = b"".join(sec)
+        table.append((len(sec), off + len(payload)))
+        payload += data
+        while len(payload) % 4:
+            payload.append(0)
+    blob_off = off + len(payload)
+    clear = env.get("clear", [0.1, 0.1, 0.12])
+    out += MAGIC + struct.pack("<I", VERSION)
+    out += struct.pack("<HHII", rgb15(clear), rgb15(ambient), 1 if env.get("fog") else 0, drawn)
+    for cnt, o in table:
+        out += struct.pack("<II", cnt, o)
+    out += struct.pack("<I", blob_off)
+    assert len(out) == hdr_size, (len(out), hdr_size)
+    out += payload + blob.data
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    open(args.out, "wb").write(out)
+    print("%s: %d nodes, %d draws, %d materials, %d textures, %d animations; %d/%d triangles per frame%s; %.1f KB"
+          % (args.out, len(node_recs), len(draw_recs), len(mat_recs), len(tex_recs), len(anim_recs), drawn, 2048,
+             " (simplified from %d)" % total if ratio < 1 else "", len(out) / 1024))
+    if drawn > 2048:
+        print("warning: more than 2048 triangles; the DS will drop polygons")
+
+
+if __name__ == "__main__":
+    main()

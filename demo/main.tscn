@@ -1,0 +1,122 @@
+[gd_scene load_steps=14 format=3]
+
+[ext_resource type="Texture2D" path="res://checker.png" id="1_wwhi3"]
+
+[sub_resource type="Environment" id="Environment_obe7p"]
+background_mode = 1
+background_color = Color(0.12, 0.14, 0.22, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.35, 0.35, 0.45, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_wl6hg"]
+albedo_texture = ExtResource("1_wwhi3")
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_nhl5j"]
+size = Vector2(8, 8)
+subdivide_width = 3
+subdivide_depth = 3
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_rbsrg"]
+albedo_color = Color(0.9, 0.25, 0.2, 1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_p0fks"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_48f7v"]
+albedo_color = Color(0.3, 0.8, 0.4, 1)
+
+[sub_resource type="SphereMesh" id="SphereMesh_atkq3"]
+radius = 0.35
+height = 0.7
+radial_segments = 16
+rings = 8
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_e2amd"]
+albedo_color = Color(0.95, 0.8, 0.2, 1)
+
+[sub_resource type="TorusMesh" id="TorusMesh_4q1y2"]
+inner_radius = 0.4
+outer_radius = 0.6
+rings = 16
+ring_segments = 8
+
+[sub_resource type="Animation" id="Animation_tqllk"]
+length = 4.0
+loop_mode = 1
+tracks/0/type = "rotation_3d"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("Pivot")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = PackedFloat32Array(0, 1, 0, 0, 0, 1, 1, 1, 0, -0.707107, 0, 0.707107, 2, 1, 0, -1, 0, -4.37114e-08, 3, 1, 0, -0.707107, 0, -0.707107, 4, 1, 0, 8.74228e-08, 0, -1)
+tracks/1/type = "rotation_3d"
+tracks/1/imported = false
+tracks/1/enabled = true
+tracks/1/path = NodePath("Pivot/Cube")
+tracks/1/interp = 1
+tracks/1/loop_wrap = true
+tracks/1/keys = PackedFloat32Array(0, 1, 0, 0, 0, 1, 1, 1, 0.5, 0.5, 0, 0.707107, 2, 1, 0.707107, 0.707107, 0, -4.37114e-08, 3, 1, 0.5, 0.5, 0, -0.707107, 4, 1, -6.18172e-08, -6.18172e-08, 0, -1)
+tracks/2/type = "position_3d"
+tracks/2/imported = false
+tracks/2/enabled = true
+tracks/2/path = NodePath("Ring")
+tracks/2/interp = 1
+tracks/2/loop_wrap = true
+tracks/2/keys = PackedFloat32Array(0, 1, -2.2, 0.6, -1, 2, 1, -2.2, 1.8, -1, 4, 1, -2.2, 0.6, -1)
+
+[sub_resource type="Animation" id="Animation_hv1ob"]
+loop_mode = 1
+tracks/0/type = "scale_3d"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath("Pivot/Cube")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = PackedFloat32Array(0, 1, 1, 1, 1, 0.5, 1, 1.4, 0.6, 1.4, 1, 1, 1, 1, 1)
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_dxkya"]
+_data = {
+"bounce": SubResource("Animation_hv1ob"),
+"spin": SubResource("Animation_tqllk")
+}
+
+[node name="Demo" type="Node3D"]
+
+[node name="Env" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment_obe7p")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, 0.383022, -0.321394, 0, 0.642788, 0.766044, 0.5, -0.663414, 0.55667, 0, 0, 0)
+light_color = Color(1, 0.95, 0.85, 1)
+
+[node name="Camera" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.939693, 0.34202, 0, -0.34202, 0.939693, 0, 2.5, 6)
+current = true
+fov = 60.0
+
+[node name="Floor" type="MeshInstance3D" parent="."]
+material_override = SubResource("StandardMaterial3D_wl6hg")
+mesh = SubResource("PlaneMesh_nhl5j")
+
+[node name="Pivot" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0)
+
+[node name="Cube" type="MeshInstance3D" parent="Pivot"]
+material_override = SubResource("StandardMaterial3D_rbsrg")
+mesh = SubResource("BoxMesh_p0fks")
+
+[node name="Moon" type="MeshInstance3D" parent="Pivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.8, 0, 0)
+material_override = SubResource("StandardMaterial3D_48f7v")
+mesh = SubResource("SphereMesh_atkq3")
+
+[node name="Ring" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.2, 0.6, -1)
+material_override = SubResource("StandardMaterial3D_e2amd")
+mesh = SubResource("TorusMesh_4q1y2")
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="."]
+libraries = {
+"": SubResource("AnimationLibrary_dxkya")
+}
+autoplay = "spin"

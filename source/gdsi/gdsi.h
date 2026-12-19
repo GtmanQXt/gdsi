@@ -1,0 +1,63 @@
+// GDSi: a small engine that plays Godot 4 scenes on the Nintendo DS / DSi.
+//
+//   GdsiScene *s = gdsi_load("nitro:/scenes/demo.gsc");
+//   loop { gdsi_update(s, dt); gdsi_render(s); glFlush(0); swiWaitForVBlank(); }
+#pragma once
+#include <nds.h>
+#include "format.h"
+
+#define GDSI_MAX_PLAYING 8
+
+typedef struct {
+    int32_t pos[3], rot[4], scale[3];  // local transform (animated)
+    m4x3 world;
+    bool visible;
+} GdsiNodeState;
+
+typedef struct {
+    int anim;      // index into anims, -1 when stopped
+    int32_t time;  // f32 seconds
+    int32_t speed; // f32, 1.0 = 4096
+} GdsiPlayback;
+
+typedef struct GdsiScene {
+    uint8_t *file;
+    const GscHeader *hdr;
+    const GscNode *nodes;
+    const GscDraw *draws;
+    const GscMaterial *mats;
+    const GscTexture *texs;
+    const GscAnim *anims;
+    const GscTrack *tracks;
+    const GscKey *keys;
+    const uint8_t *blob;
+    int nodeCount, animCount, texCount;
+
+    GdsiNodeState *state;
+    int *texNames;           // GL texture names
+    int camera;              // node index of the active camera, -1 = none
+    GdsiPlayback play[GDSI_MAX_PLAYING];
+    int trianglesDrawn;
+} GdsiScene;
+
+GdsiScene *gdsi_load(const char *path);
+void gdsi_free(GdsiScene *s);
+
+// dt is f32 seconds (4096 = 1 s)
+void gdsi_update(GdsiScene *s, int32_t dt);
+void gdsi_render(GdsiScene *s);
+
+int gdsi_find_node(const GdsiScene *s, const char *name);
+const char *gdsi_node_name(const GdsiScene *s, int node);
+int gdsi_find_anim(const GdsiScene *s, const char *name);
+// starts an animation on its AnimationPlayer (replacing what that player was playing)
+bool gdsi_play(GdsiScene *s, const char *name);
+void gdsi_stop(GdsiScene *s, const char *name);
+
+// set a node's local transform from game code (f32)
+void gdsi_set_position(GdsiScene *s, int node, int32_t x, int32_t y, int32_t z);
+void gdsi_set_rotation_euler(GdsiScene *s, int node, int pitch, int yaw, int roll);  // DEGREES_IN_CIRCLE units
+
+// fixed point helpers
+void gdsi_quat_to_m4x3(const int32_t q[4], const int32_t scale[3], const int32_t pos[3], m4x3 *out);
+void gdsi_mul4x3(const m4x3 *a, const m4x3 *b, m4x3 *out);  // out = a then b (row vectors)

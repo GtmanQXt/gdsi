@@ -1,0 +1,6 @@
+build/
+*.nds
+*.elf
+demo/.godot/
+demo/export_scene.gd
+__pycache__/
