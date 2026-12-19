@@ -102,6 +102,8 @@ typedef struct __attribute__((packed)) {
     uint8_t loop, format, pad[2];
 } GscSound;
 
+enum { SND_ADPCM = 2, SND_STREAM = 3 };   // GscSound.format; a stream's data is its file suffix
+
 // One Control, laid out by Godot at 256 x 192. Colours rgb15, alphas 0..31.
 typedef struct __attribute__((packed)) {
     uint8_t kind, flags, halign, valign;

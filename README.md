@@ -133,6 +133,28 @@ especular por defecto, así que los reflejos de Godot no aparecen.
 Comprobado en DeSmuME grabando su salida de audio: la música repite su bucle cada 8 s, el zumbido 3D del zorro suena
 1.5 veces más por la izquierda (el zorro está a la izquierda de la cámara) y el clic suena al tocar un botón.
 
+**Streaming de música.** Los sonidos de 64 KB de ADPCM o más (`--stream-min`, en KB; `-1` para no hacerlo nunca)
+no entran en la escena: el empaquetador los escribe en su propio archivo de NitroFS junto a ella
+(`demo.gsc.s0`, `.s1`...) y la DS los lee poco a poco mientras suenan. Solo ocupan 34 KB de RAM, sea cual sea su
+duración: una canción de 3 minutos a 22 050 Hz son unos 2 MB, la mitad de la RAM de una DS.
+
+- El ADPCM por hardware no sirve para un búfer circular: al repetir, el canal vuelve al estado guardado al principio
+  del bucle en vez de seguir. Así que el ARM9 decodifica el ADPCM por software (con los mismos pasos y límites que el
+  hardware, desde la ITCM) a un búfer PCM de 16 bits de 16 384 muestras que un canal repite sin fin.
+- Para saber por dónde va el canal, los temporizadores 2 y 3 del ARM9 cuentan muestras con el mismo reloj que el
+  sonido: el canal avanza una muestra cada `T = 16 756 991 / freq` ciclos a BUS/2, y el temporizador 2, a BUS con
+  recarga `2T`, desborda una vez por muestra. No se desfasan nunca.
+- Cada `gdsi_update()` decodifica hasta medio búfer por delante de la posición contada. Así el canal puede ir hasta
+  0,37 s por delante o por detrás de la cuenta y seguir sonando bien (el mezclador de DeSmuME, por ejemplo, lee la
+  memoria del sonido más de 46 ms tarde). Si un frame tarda más que eso, se cuenta en `s->streamUnderruns`.
+- El archivo guarda el estado del decodificador en el punto de bucle, así que el bucle es exacto a la muestra.
+- Una música a la vez; los `AudioStreamPlayer3D` en *streaming* también ajustan volumen y paneo.
+
+Comprobado en DeSmuME con ruido blanco como música (para que la correlación no se confunda entre compases iguales):
+en 24 s y tres vueltas del bucle, cada ventana de 0,25 s grabada coincide con la muestra esperada, sin saltos ni
+cortes. La única deriva es la de 22 048,7 Hz (la frecuencia real del canal) frente a 22 050 Hz. Un sonido sin bucle
+se para solo al acabar y cierra su archivo. La demo sigue a 57-60 fps.
+
 **API para la lógica del juego** (`source/gdsi/gdsi.h`):
 
 ```c
@@ -195,7 +217,6 @@ Para usar tu propia escena, apunta `PROJECT` a la carpeta de tu proyecto de Godo
 
 ## Siguientes pasos
 
-- *Streaming* de audio desde la tarjeta para música larga (ahora cada sonido se carga entero en RAM).
 - Brillo especular (la DS tiene una tabla de brillo por material) para acercar los reflejos de Godot.
 - Mezcla de pesos en las uniones (vértices intermedios por CPU solo donde hace falta).
 - UI también en la pantalla de arriba (sobre el 3D) y más nodos de UI (`ProgressBar`, `LineEdit`...).

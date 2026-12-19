@@ -59,6 +59,11 @@ typedef struct GdsiScene {
     int32_t *voiceEnd;       // f32 scene time
     int32_t clock;           // f32 seconds of gdsi_update() time
     uint8_t *voicePan, *voiceVol;
+    char *path;              // scene file, for the files of streamed sounds
+    struct GdsiStream *stream; // the streamed sound playing (one at a time), NULL = none
+    int streamNode;          // its node, -1 = none
+    int streamUnderruns;     // times the stream fell behind the channel
+    int streamStartLag;      // samples soundPlaySample() took to start the stream's channel
 
     // UI on the touch screen
     bool hasUi, uiDirty;
@@ -69,6 +74,12 @@ typedef struct GdsiScene {
 } GdsiScene;
 
 GdsiScene *gdsi_load(const char *path);
+
+typedef struct GdsiStream GdsiStream;
+// streaming (gdsi_stream.c; gdsi_sound_play / gdsi_update call these)
+int gdsi_stream_start(GdsiScene *s, int node, const GscSound *snd, int volume);
+void gdsi_stream_stop(GdsiScene *s);
+void gdsi_stream_update(GdsiScene *s);
 void gdsi_free(GdsiScene *s);
 
 // dt is f32 seconds (4096 = 1 s)

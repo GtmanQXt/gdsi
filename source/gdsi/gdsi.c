@@ -103,6 +103,8 @@ GdsiScene *gdsi_load(const char *path)
 
     GdsiScene *s = calloc(1, sizeof(GdsiScene));
     s->file = data;
+    s->path = strdup(path);
+    s->streamNode = -1;
     s->hdr = h;
     s->nodes = (const GscNode *)(data + h->sec[SEC_NODES].offset);
     s->draws = (const GscDraw *)(data + h->sec[SEC_DRAWS].offset);
@@ -196,6 +198,7 @@ void gdsi_free(GdsiScene *s)
         return;
     if (s->texCount)
         glDeleteTextures(s->texCount, s->texNames);
+    gdsi_stream_stop(s);
     for (int i = 0; i < s->nodeCount; i++) {
         if (s->voice[i] >= 0)
             soundKill(s->voice[i]);
@@ -210,6 +213,7 @@ void gdsi_free(GdsiScene *s)
     free(s->state);
     free(s->boneState);
     free(s->file);
+    free(s->path);
     free(s);
 }
 
@@ -319,14 +323,18 @@ void gdsi_sound_play(GdsiScene *s, int node)
         enabled = true;
     }
     gdsi_sound_stop(s, node);
-    // the hardware plays loopWord words, then repeats the rest: its length counts from the loop start
-    u32 bytes = snd->loop ? snd->bytes - snd->loopWord * 4 : snd->bytes;
     s->voiceVol[node] = (uint8_t)n->extra[1];
     s->voicePan[node] = 64;
-    s->voice[node] = soundPlaySample(s->blob + snd->data, SoundFormat_ADPCM, bytes, snd->freq,
-                                     s->voiceVol[node], 64, snd->loop, snd->loopWord);
     // a one-shot ends after its samples: two per byte, after the 4-byte header
     s->voiceEnd[node] = snd->loop ? INT32_MAX : s->clock + (int32_t)(((int64_t)(snd->bytes - 4) * 2 * ONE) / snd->freq);
+    if (snd->format == SND_STREAM) {
+        s->voice[node] = gdsi_stream_start(s, node, snd, s->voiceVol[node]);
+        return;
+    }
+    // the hardware plays loopWord words, then repeats the rest: its length counts from the loop start
+    u32 bytes = snd->loop ? snd->bytes - snd->loopWord * 4 : snd->bytes;
+    s->voice[node] = soundPlaySample(s->blob + snd->data, SoundFormat_ADPCM, bytes, snd->freq,
+                                     s->voiceVol[node], 64, snd->loop, snd->loopWord);
 }
 
 bool gdsi_sound_playing(const GdsiScene *s, int node);
@@ -336,7 +344,9 @@ void gdsi_sound_stop(GdsiScene *s, int node)
     if (node < 0 || node >= s->nodeCount || s->voice[node] < 0)
         return;
     // a finished one-shot's channel may already belong to another sound: leave it alone
-    if (gdsi_sound_playing(s, node))
+    if (node == s->streamNode)
+        gdsi_stream_stop(s);
+    else if (gdsi_sound_playing(s, node))
         soundKill(s->voice[node]);
     s->voice[node] = -1;
 }
@@ -439,6 +449,7 @@ static void apply_track(GdsiScene *s, const GscTrack *tr, int32_t t)
 void gdsi_update(GdsiScene *s, int32_t dt)
 {
     s->clock += dt;
+    gdsi_stream_update(s);
     for (int p = 0; p < GDSI_MAX_PLAYING; p++) {
         GdsiPlayback *pb = &s->play[p];
         if (pb->anim < 0)

@@ -18,7 +18,7 @@ What it does for the old hardware:
 
 The layout must match source/gdsi/format.h. All little endian.
 """
-import argparse, json, math, os, struct, sys
+import argparse, glob, json, math, os, struct, sys
 
 try:
     import numpy as np
@@ -357,6 +357,8 @@ def main():
     ap.add_argument("--generate-normals", action="store_true",
                     help="smooth normals for meshes without any (default: Godot's constant (0, 0, 1))")
     ap.add_argument("--audio-rate", type=int, default=22050, help="highest sample rate for sounds (Hz)")
+    ap.add_argument("--stream-min", type=int, default=64,
+                    help="stream sounds of this many KB of ADPCM or more from their own file (-1: never)")
     args = ap.parse_args()
 
     base = os.path.dirname(os.path.abspath(args.scene_json))
@@ -530,11 +532,17 @@ def main():
     draw_recs, node_recs, bone_recs, bind_recs = [], [], [], []
     ui_recs, image_recs = [], []
     fonts = uia.Fonts(doc, base, blob)
-    sound_recs, audio_bytes = [], 0
-    for snd in doc.get("sounds", []):
-        rec, nbytes = uia.sound_record(snd, blob, args.audio_rate)
+    sound_recs, audio_bytes, stream_bytes = [], 0, 0
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    for old in glob.glob(glob.escape(args.out) + ".s*"):   # streams of an earlier pack
+        os.remove(old)
+    for i, snd in enumerate(doc.get("sounds", [])):
+        rec, nbytes, sbytes = uia.sound_record(snd, blob, args.audio_rate,
+                                               args.stream_min * 1024 if args.stream_min >= 0 else None,
+                                               "%s.s%d" % (args.out, i))
         sound_recs.append(rec)
         audio_bytes += nbytes
+        stream_bytes += sbytes
     for n in doc["nodes"]:
         t = NODE_TYPES.get(n["type"], 0)
         pos = n.get("pos", [0, 0, 0])
@@ -634,8 +642,9 @@ def main():
           % (args.out, len(node_recs), len(draw_recs), len(mat_recs), len(tex_recs), len(anim_recs), drawn, 2048,
              " (simplified from %d)" % total if ratio < 1 else "", len(out) / 1024))
     if sound_recs or ui_recs:
-        print("  %d sounds (%.1f KB ADPCM), %d UI nodes, %d fonts, %d UI images"
-              % (len(sound_recs), audio_bytes / 1024, len(ui_recs), len(fonts.recs), len(image_recs)))
+        print("  %d sounds (%.1f KB ADPCM in RAM, %.1f KB streamed), %d UI nodes, %d fonts, %d UI images"
+              % (len(sound_recs), audio_bytes / 1024, stream_bytes / 1024, len(ui_recs), len(fonts.recs),
+                 len(image_recs)))
     if audio_bytes > 1024 * 1024:
         print("warning: %.1f MB of audio; a DS (not DSi) has 4 MB of RAM in all" % (audio_bytes / 1048576))
     if drawn > 2048:

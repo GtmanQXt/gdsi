@@ -126,5 +126,6 @@ int main(int argc, char **argv)
         int playing = s->play[0].anim;
         printf("anim: %-26s\n", playing >= 0 ? (const char *)s->blob + s->anims[playing].name : "-");
         printf("camera: %-10s\n", orbit ? "orbit" : "scene");
+        printf("stream: %-3s lag %d underruns %d\n", s->stream ? "on" : "off", s->streamStartLag, s->streamUnderruns);
     }
 }

@@ -159,13 +159,16 @@ def adpcm_step(pred, idx, code):
     return pred, idx
 
 
-def adpcm_encode(pcm):
+def adpcm_encode(pcm, mark=None):
     """DS IMA-ADPCM: a header word (first sample, step index) then 4-bit codes, low nibble first.
-    The encoder tracks the decoder state exactly, so the error does not drift."""
+    The encoder tracks the decoder state exactly, so the error does not drift.
+    With mark=(sample, dict), the decoder state just before that sample is stored in the dict."""
     pred, idx = pcm[0] if pcm else 0, 0
     out = bytearray(struct.pack("<hBB", pred, idx, 0))
     nib = []
-    for s in pcm:
+    for i, s in enumerate(pcm):
+        if mark and i == mark[0]:
+            mark[1]["pred"], mark[1]["idx"] = pred, idx
         step = STEP[idx]
         d = s - pred
         code = 8 if d < 0 else 0
@@ -203,14 +206,19 @@ def load_pcm(path, rate):
     return list(struct.unpack("<%dh" % (len(raw) // 2), raw))
 
 
-def sound_record(snd, blob, max_rate):
-    """GscSound: IMA-ADPCM data, frequency and loop start (in words, counted from the header)."""
+STREAM_HEADER = 32
+
+
+def sound_record(snd, blob, max_rate, stream_min=None, stream_path=None):
+    """GscSound: IMA-ADPCM data, frequency and loop start (in words, counted from the header).
+    Sounds of stream_min bytes or more go to their own file (stream_path) and are streamed:
+    the record then holds format 3 and, in data, the blob offset of the file's name suffix."""
     if not snd.get("file") or not os.path.exists(snd["file"]):
-        return struct.pack("<IIHHBBH", 0, 0, 0, 0, 0, 0, 0), 0
+        return struct.pack("<IIHHBBH", 0, 0, 0, 0, 0, 0, 0), 0, 0
     src_rate = snd.get("mix_rate") or 0
     rate = min(max_rate, src_rate) if src_rate else max_rate
     pcm = load_pcm(snd["file"], rate)
-    loop_word = 0
+    loop_word, begin = 0, 0
     if snd.get("loop"):
         k = rate / src_rate if src_rate else 1.0
         if "loop_offset" in snd:
@@ -223,6 +231,19 @@ def sound_record(snd, blob, max_rate):
         end = begin + max(8, (min(end, len(pcm)) - begin) // 8 * 8)
         pcm = pcm[:end]
         loop_word = 1 + begin // 8
-    data = adpcm_encode(pcm)
+    state = {}
+    data = adpcm_encode(pcm, (begin, state))
+    loop = 1 if snd.get("loop") else 0
+    if stream_min is not None and stream_path and len(data) >= stream_min:
+        # GSST header: rate, samples, loop sample, loop byte (file offset), loop state, loop flag,
+        # start state; then the codes (the in-RAM header word is not needed)
+        head = b"GSST" + struct.pack("<IIIIhBBhBB", rate, len(pcm), begin, STREAM_HEADER + begin // 2,
+                                     state.get("pred", 0), state.get("idx", 0), loop,
+                                     *struct.unpack_from("<hB", data, 0), 0)
+        head += bytes(STREAM_HEADER - len(head))
+        with open(stream_path, "wb") as f:
+            f.write(head + data[4:])
+        off = blob.string("." + stream_path.rsplit(".", 1)[1])
+        return struct.pack("<IIHHBBH", off, len(data), rate, 0, loop, 3, 0), 0, len(data)
     off = blob.add(data)
-    return struct.pack("<IIHHBBH", off, len(data), rate, loop_word, 1 if snd.get("loop") else 0, 2, 0), len(data)
+    return struct.pack("<IIHHBBH", off, len(data), rate, loop_word, loop, 2, 0), len(data), 0
