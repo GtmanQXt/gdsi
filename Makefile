@@ -23,7 +23,7 @@ EXPORT  := build/export
 
 .PHONY: docker scene
 docker:
-	docker run --rm -u $$(id -u):$$(id -g) -v "$(CURDIR)":/work -w /work skylyrac/blocksds:slim-latest \
+	docker run --rm -u $$(id -u):$$(id -g) -v "$(CURDIR)":/work:Z -w /work skylyrac/blocksds:slim-latest \
 		make BLOCKSDS=/opt/wonderful/thirdparty/blocksds/core
 
 scene:
