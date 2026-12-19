@@ -1,6 +1,10 @@
 // GDSi viewer: plays a packed Godot scene on the top screen, stats on the bottom screen.
 //
 //   D-Pad: orbit the camera   L/R: zoom   SELECT: next animation   START: back to the scene camera
+//
+// Scenes with Control nodes get their UI on the touch screen (otherwise it shows stats). Viewer
+// conventions for such scenes: a Button whose text is an animation's name plays that animation
+// (and the AudioStreamPlayer named "Click", if any); a Label named "Fps" shows the frame rate.
 #include <stdio.h>
 #include <filesystem.h>
 #include <nds.h>
@@ -21,7 +25,6 @@ int main(int argc, char **argv)
     vramSetBankA(VRAM_A_TEXTURE);
     vramSetBankB(VRAM_B_TEXTURE);
     vramSetBankE(VRAM_E_TEX_PALETTE);
-    consoleDemoInit();
     irqSet(IRQ_VBLANK, on_vblank);
 
     glInit();
@@ -30,6 +33,9 @@ int main(int argc, char **argv)
     glClearDepth(GL_MAX_DEPTH);
     glViewport(0, 0, 255, 191);
 
+    // the bottom screen: the scene's UI, or a text console with stats. The console comes first so
+    // load errors can be shown; a scene with UI then takes the screen over.
+    consoleDemoInit();
     printf("GDSi - Godot scenes on DS/DSi\n");
     printf("mode: %s, %s\n", isDSiMode() ? "DSi" : "DS", isDSiMode() ? "133 MHz, 16 MB" : "67 MHz, 4 MB");
     if (!nitroFSInit(NULL)) {
@@ -45,6 +51,9 @@ int main(int argc, char **argv)
         for (;;) swiWaitForVBlank();
     }
     printf("%d nodes, %d anims, %d textures\n", s->nodeCount, s->animCount, s->texCount);
+    if (s->hasUi)
+        gdsi_ui_init();
+    int fpsLabel = gdsi_find_node(s, "Fps"), click = gdsi_find_node(s, "Click");
 
     int cam = s->camera;
     bool orbit = false;
@@ -67,6 +76,14 @@ int main(int argc, char **argv)
             orbit = false;
             gdsi_free(s);
             s = gdsi_load(GDSI_SCENE);
+        }
+        gdsi_ui_update(s);
+        int clicked = gdsi_ui_clicked(s);
+        if (clicked >= 0) {
+            const GscUi *u = &s->ui[s->nodes[clicked].extra[0]];
+            if (u->text != 0xFFFFFFFFu && gdsi_play(s, (const char *)s->blob + u->text))
+                anim = gdsi_find_anim(s, (const char *)s->blob + u->text);
+            gdsi_sound_play(s, click);
         }
         if ((down & KEY_SELECT) && s->animCount) {
             anim = (anim + 1) % s->animCount;
@@ -98,6 +115,12 @@ int main(int argc, char **argv)
             fps = fpsFrames * 60 / (vblanks - fpsStart);
             fpsFrames = 0;
             fpsStart = vblanks;
+        }
+        if (s->hasUi) {
+            char buf[24];
+            snprintf(buf, sizeof(buf), "%lu fps", fps);
+            gdsi_ui_set_text(s, fpsLabel, buf);
+            continue;
         }
         printf("\x1b[6;0Hfps %2lu   tris %4d/2048\n", fps, s->trianglesDrawn);
         int playing = s->play[0].anim;

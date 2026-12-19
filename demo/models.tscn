@@ -1,28 +1,31 @@
-[gd_scene load_steps=21 format=4]
+[gd_scene load_steps=25 format=4]
 
-[ext_resource type="Texture2D" path="res://checker.png" id="1_fpbys"]
-[ext_resource type="PackedScene" path="res://models/Fox.glb" id="2_1j2ur"]
-[ext_resource type="Texture2D" path="res://models/Fox_0.png" id="3_tfvut"]
-[ext_resource type="PackedScene" path="res://models/CesiumMan.glb" id="4_fqc3k"]
-[ext_resource type="Texture2D" path="res://models/CesiumMan_0.jpg" id="5_60b7l"]
+[ext_resource type="Texture2D" path="res://checker.png" id="1_21t00"]
+[ext_resource type="PackedScene" path="res://models/Fox.glb" id="2_s5djs"]
+[ext_resource type="Texture2D" path="res://models/Fox_0.png" id="3_ns0vp"]
+[ext_resource type="PackedScene" path="res://models/CesiumMan.glb" id="4_1efqb"]
+[ext_resource type="Texture2D" path="res://models/CesiumMan_0.jpg" id="5_jl8ea"]
+[ext_resource type="AudioStream" path="res://sfx/music.wav" id="6_moro2"]
+[ext_resource type="AudioStream" path="res://sfx/click.wav" id="7_a7o34"]
+[ext_resource type="AudioStream" path="res://sfx/hum.wav" id="8_xrigd"]
 
-[sub_resource type="Environment" id="Environment_8an5i"]
+[sub_resource type="Environment" id="Environment_pvyki"]
 background_mode = 1
 background_color = Color(0.12, 0.14, 0.22, 1)
 ambient_light_source = 2
 ambient_light_color = Color(0.4, 0.4, 0.5, 1)
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_gn1yi"]
-albedo_texture = ExtResource("1_fpbys")
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_uubg7"]
+albedo_texture = ExtResource("1_21t00")
 
-[sub_resource type="PlaneMesh" id="PlaneMesh_3d0fa"]
+[sub_resource type="PlaneMesh" id="PlaneMesh_6ocfj"]
 size = Vector2(8, 8)
 subdivide_width = 3
 subdivide_depth = 3
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_tedhx"]
 resource_name = "fox_material"
-albedo_texture = ExtResource("3_tfvut")
+albedo_texture = ExtResource("3_ns0vp")
 roughness = 0.58
 
 [sub_resource type="ArrayMesh" id="ArrayMesh_smaia"]
@@ -587,7 +590,7 @@ _data = {
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_preiw"]
 resource_name = "Cesium_Man-effect"
 albedo_color = Color(1, 1, 1, 1)
-albedo_texture = ExtResource("5_60b7l")
+albedo_texture = ExtResource("5_jl8ea")
 emission_enabled = true
 texture_filter = 2
 
@@ -857,10 +860,15 @@ _data = {
 "Animation": SubResource("Animation_sb7vl")
 }
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ianlu"]
+bg_color = Color(0.85, 0.42, 0.15, 1)
+border_width_bottom = 2
+border_color = Color(1, 0.75, 0.4, 1)
+
 [node name="Models" type="Node3D"]
 
 [node name="Env" type="WorldEnvironment" parent="."]
-environment = SubResource("Environment_8an5i")
+environment = SubResource("Environment_pvyki")
 
 [node name="Sun" type="DirectionalLight3D" parent="."]
 transform = Transform3D(0.819152, 0.40558, -0.40558, 0, 0.707107, 0.707107, 0.573576, -0.579228, 0.579228, 0, 0, 0)
@@ -871,10 +879,10 @@ current = true
 fov = 55.0
 
 [node name="Floor" type="MeshInstance3D" parent="."]
-material_override = SubResource("StandardMaterial3D_gn1yi")
-mesh = SubResource("PlaneMesh_3d0fa")
+material_override = SubResource("StandardMaterial3D_uubg7")
+mesh = SubResource("PlaneMesh_6ocfj")
 
-[node name="Fox" parent="." instance=ExtResource("2_1j2ur")]
+[node name="Fox" parent="." instance=ExtResource("2_s5djs")]
 transform = Transform3D(0.01, 0, 0.0173205, 0, 0.02, 0, -0.0173205, 0, 0.01, -0.9, 0, 0)
 
 [node name="Skeleton3D" parent="Fox/root" index="0"]
@@ -1057,7 +1065,7 @@ libraries = {
 }
 autoplay = "Walk"
 
-[node name="CesiumMan" parent="." instance=ExtResource("4_fqc3k")]
+[node name="CesiumMan" parent="." instance=ExtResource("4_1efqb")]
 transform = Transform3D(1.03923, 0, -0.6, 0, 1.2, 0, 0.6, 0, 1.03923, 1, 0, 0.3)
 
 [node name="Z_UP" parent="CesiumMan" index="0"]
@@ -1210,6 +1218,112 @@ libraries = {
 "": SubResource("AnimationLibrary_whf4h")
 }
 autoplay = "Animation"
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="Bg" type="ColorRect" parent="UI"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+color = Color(0.08, 0.09, 0.14, 1)
+
+[node name="Header" type="Panel" parent="UI"]
+anchors_preset = 10
+anchor_right = 1.0
+offset_bottom = 26.0
+theme_override_styles/panel = SubResource("StyleBoxFlat_ianlu")
+
+[node name="Title" type="Label" parent="UI/Header"]
+layout_mode = 0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 8.0
+theme_override_font_sizes/font_size = 14
+text = "GDSi · Godot en DS/DSi"
+vertical_alignment = 1
+
+[node name="Hint" type="Label" parent="UI"]
+offset_left = 8.0
+offset_top = 32.0
+offset_right = 248.0
+offset_bottom = 68.0
+theme_override_font_sizes/font_size = 12
+theme_override_colors/font_color = Color(0.8, 0.85, 1, 1)
+text = "¡Toca un botón para cambiar la animación del zorro!"
+autowrap_mode = 3
+
+[node name="Buttons" type="HBoxContainer" parent="UI"]
+offset_left = 8.0
+offset_top = 76.0
+offset_right = 248.0
+offset_bottom = 110.0
+theme_override_constants/separation = 6
+
+[node name="BtnWalk" type="Button" parent="UI/Buttons"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 13
+text = "Walk"
+
+[node name="BtnRun" type="Button" parent="UI/Buttons"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 13
+text = "Run"
+
+[node name="BtnSurvey" type="Button" parent="UI/Buttons"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 13
+text = "Survey"
+
+[node name="Icon" type="TextureRect" parent="UI"]
+offset_left = 8.0
+offset_top = 120.0
+offset_right = 72.0
+offset_bottom = 184.0
+texture = ExtResource("3_ns0vp")
+expand_mode = 1
+
+[node name="Info" type="Label" parent="UI"]
+offset_left = 80.0
+offset_top = 122.0
+offset_right = 258.0
+offset_bottom = 197.0
+theme_override_font_sizes/font_size = 11
+text = "Fox: 24 huesos
+CesiumMan: 19 huesos
+Música y sonido 3D"
+
+[node name="Fps" type="Label" parent="UI"]
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -80.0
+offset_top = -18.0
+offset_right = -6.0
+offset_bottom = -2.0
+theme_override_font_sizes/font_size = 11
+theme_override_colors/font_color = Color(0.5, 1, 0.6, 1)
+text = "-- fps"
+horizontal_alignment = 2
+
+[node name="Music" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("6_moro2")
+volume_db = -4.0
+autoplay = true
+
+[node name="Click" type="AudioStreamPlayer" parent="."]
+stream = ExtResource("7_a7o34")
+
+[node name="Hum" type="AudioStreamPlayer3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.9, 0.5, 0)
+stream = ExtResource("8_xrigd")
+unit_size = 2.0
+autoplay = true
+max_distance = 20.0
 
 [editable path="Fox"]
 [editable path="CesiumMan"]

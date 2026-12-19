@@ -29,6 +29,8 @@ JSON ──(tools/pack.py)──▶ nitrofs/scenes/*.gsc ──(source/gdsi, lib
   (este último solo en materiales *unshaded*).
 - Pistas de animación de posición, rotación, escala y `visible`, también sobre huesos (`Skeleton3D:hueso`).
 - `Skeleton3D` + mallas con *skin* (ver abajo).
+- `AudioStreamPlayer` y `AudioStreamPlayer3D` (WAV, OGG o MP3, con bucle) y UI con `Control`, `Label`, `Button`,
+  `ColorRect`, `TextureRect`, `Panel` y contenedores (ver «UI y audio»).
 
 ### Mallas con esqueleto
 
@@ -102,6 +104,52 @@ a 8.9 sobre 255, y en el lado sin luz y el punto más iluminado de cada esfera, 
 tonos medios: la curva de Godot es cóncava y la DS solo puede trazar una recta. Además, la DS no tiene brillo
 especular por defecto, así que los reflejos de Godot no aparecen.
 
+### UI y audio
+
+![La UI en Godot y en la pantalla táctil de la DS](docs/ui.png)
+
+**UI en la pantalla táctil.** Los nodos `Control` de la escena van a la pantalla de abajo:
+
+- El exportador mete la escena en un `SubViewport` de 256×192 y deja que Godot calcule el *layout* (anclajes,
+  contenedores, tamaños automáticos), así que se diseña la UI en Godot a ese tamaño.
+- La fuente de cada `Label` y `Button` se vuelca tal cual (por defecto, la Open Sans de Godot) y el empaquetador la
+  rasteriza en 4 bits de alfa para cada tamaño que se usa, con los caracteres 32–255 (español incluido).
+- Se usan los colores y *StyleBoxFlat* del tema (fondo, borde, esquinas redondeadas, estilo `pressed` de los botones),
+  `modulate`, alineación, ajuste de línea y `line_spacing`. Las imágenes de `TextureRect` se escalan según su
+  `stretch_mode`.
+- La DS dibuja la UI con la CPU en un mapa de bits de 16 bits y solo la redibuja cuando cambia algo (un toque, un
+  texto nuevo, un nodo que se muestra u oculta). Un redibujado completo cuesta menos de un frame.
+- Los botones responden al toque y cuentan al soltar dentro, como en Godot.
+
+**Audio.** Cada sonido pasa por ffmpeg a mono y se codifica en IMA-ADPCM, que la DS decodifica por hardware
+(4 bits por muestra, unos 43 dB de relación señal/ruido). Hasta 22 050 Hz por defecto (`--audio-rate`).
+
+- Los puntos de bucle salen del recurso de Godot (`loop_mode` y `loop_begin/end` de WAV, o `loop` y `loop_offset` de
+  OGG/MP3) y se ajustan a múltiplos de 8 muestras.
+- `volume_db`, `pitch_scale` y `autoplay` se respetan.
+- `AudioStreamPlayer3D` usa el modelo de distancia inversa de Godot (`unit_size`, `max_distance`) y un paneo según
+  el lado de la cámara en el que está, recalculado cada frame.
+
+Comprobado en DeSmuME grabando su salida de audio: la música repite su bucle cada 8 s, el zumbido 3D del zorro suena
+1.5 veces más por la izquierda (el zorro está a la izquierda de la cámara) y el clic suena al tocar un botón.
+
+**API para la lógica del juego** (`source/gdsi/gdsi.h`):
+
+```c
+gdsi_ui_init();                               // una vez, si s->hasUi
+gdsi_ui_update(s);                            // cada frame, después de scanKeys()
+int b = gdsi_ui_clicked(s);                   // el Button soltado este frame, o -1
+if (b == gdsi_find_node(s, "BtnRun")) gdsi_play(s, "Run");
+gdsi_ui_set_text(s, gdsi_find_node(s, "Score"), "Puntos: 10");
+gdsi_sound_play(s, gdsi_find_node(s, "Click"));
+```
+
+El visor de ejemplo (`source/main.c`) sigue dos convenciones: un `Button` cuyo texto es el nombre de una animación
+la reproduce (y hace sonar el `AudioStreamPlayer` llamado `Click`), y un `Label` llamado `Fps` muestra los fps.
+
+Los sonidos de la demo (`demo/sfx`) se generan con `tools/make_demo_sounds.py`, que escribe los bucles en el WAV para
+que Godot los lea.
+
 ### Límites del hardware que el empaquetador tiene en cuenta
 
 - **2048 polígonos y 6144 vértices por frame.** `--tri-budget` (1800 por defecto) simplifica las mallas con
@@ -147,9 +195,9 @@ Para usar tu propia escena, apunta `PROJECT` a la carpeta de tu proyecto de Godo
 
 ## Siguientes pasos
 
-- Audio (`AudioStreamPlayer` → IMA-ADPCM con maxmod).
+- *Streaming* de audio desde la tarjeta para música larga (ahora cada sonido se carga entero en RAM).
 - Brillo especular (la DS tiene una tabla de brillo por material) para acercar los reflejos de Godot.
 - Mezcla de pesos en las uniones (vértices intermedios por CPU solo donde hace falta).
-- Texto 2D y UI en la pantalla táctil (`Control`, `Label`) con el motor 2D.
+- UI también en la pantalla de arriba (sobre el 3D) y más nodos de UI (`ProgressBar`, `LineEdit`...).
 - *Culling* por *frustum* y LOD para escenas más grandes.
 - API de scripts para la lógica del juego (callbacks en C por nodo).

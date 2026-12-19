@@ -30,11 +30,16 @@ except ImportError:
     mo = None
 from PIL import Image
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pack_ui_audio as uia
+
 MAGIC = b"GDSI"
-VERSION = 2
+VERSION = 3
 
 NODE_TYPES = {"Node": 0, "Node3D": 1, "MeshInstance3D": 2, "Camera3D": 3,
-              "DirectionalLight3D": 4, "OmniLight3D": 5, "AnimationPlayer": 6, "Skeleton3D": 7}
+              "DirectionalLight3D": 4, "OmniLight3D": 5, "AnimationPlayer": 6, "Skeleton3D": 7,
+              "AudioStreamPlayer": 8, "AudioStreamPlayer3D": 9,
+              "Control": 10, "ColorRect": 10, "Panel": 10, "Label": 10, "Button": 10, "TextureRect": 10}
 PROPS = {"position": 0, "rotation": 1, "scale": 2, "visible": 3}
 
 # material flags (format.h)
@@ -351,6 +356,7 @@ def main():
     ap.add_argument("--tri-budget", type=int, default=1800)
     ap.add_argument("--generate-normals", action="store_true",
                     help="smooth normals for meshes without any (default: Godot's constant (0, 0, 1))")
+    ap.add_argument("--audio-rate", type=int, default=22050, help="highest sample rate for sounds (Hz)")
     args = ap.parse_args()
 
     base = os.path.dirname(os.path.abspath(args.scene_json))
@@ -522,6 +528,13 @@ def main():
 
     # nodes
     draw_recs, node_recs, bone_recs, bind_recs = [], [], [], []
+    ui_recs, image_recs = [], []
+    fonts = uia.Fonts(doc, base, blob)
+    sound_recs, audio_bytes = [], 0
+    for snd in doc.get("sounds", []):
+        rec, nbytes = uia.sound_record(snd, blob, args.audio_rate)
+        sound_recs.append(rec)
+        audio_bytes += nbytes
     for n in doc["nodes"]:
         t = NODE_TYPES.get(n["type"], 0)
         pos = n.get("pos", [0, 0, 0])
@@ -555,6 +568,15 @@ def main():
             extra = [rgb15(ds_light_color(n)), fx(n.get("range", 0)), 0, 0]
         elif t == 6:
             extra = [blob.string(n.get("autoplay", "")), 0, 0, 0]
+        elif t in (8, 9):
+            vol = 10 ** (n.get("volume_db", 0) / 20)
+            extra = [n.get("sound", -1), clamp(int(round(vol * 127)), 0, 127),
+                     fx(n.get("unit_size", 10)), fx(n.get("max_distance", 0))]
+            if n.get("autoplay"):
+                flags |= 2
+        elif t == 10:
+            extra = [len(ui_recs), 0, 0, 0]
+            ui_recs.append(uia.ui_record(n, blob, base, doc, image_recs))
         elif t == 7:
             bones = n["bones"]
             for bi, b in enumerate(bones):
@@ -584,7 +606,8 @@ def main():
                                      fx(a["length"]), first_track, len(a["tracks"])))
 
     # file: header, tables, blob
-    sections = [node_recs, draw_recs, mat_recs, tex_recs, anim_recs, track_recs, key_recs, bone_recs, bind_recs]
+    sections = [node_recs, draw_recs, mat_recs, tex_recs, anim_recs, track_recs, key_recs, bone_recs, bind_recs,
+                sound_recs, ui_recs, fonts.recs, fonts.glyphs, image_recs]
     hdr_size = 4 + 4 + 12 + len(sections) * 8 + 4
     out = bytearray()
     table = []
@@ -610,6 +633,11 @@ def main():
     print("%s: %d nodes, %d draws, %d materials, %d textures, %d animations; %d/%d triangles per frame%s; %.1f KB"
           % (args.out, len(node_recs), len(draw_recs), len(mat_recs), len(tex_recs), len(anim_recs), drawn, 2048,
              " (simplified from %d)" % total if ratio < 1 else "", len(out) / 1024))
+    if sound_recs or ui_recs:
+        print("  %d sounds (%.1f KB ADPCM), %d UI nodes, %d fonts, %d UI images"
+              % (len(sound_recs), audio_bytes / 1024, len(ui_recs), len(fonts.recs), len(image_recs)))
+    if audio_bytes > 1024 * 1024:
+        print("warning: %.1f MB of audio; a DS (not DSi) has 4 MB of RAM in all" % (audio_bytes / 1048576))
     if drawn > 2048:
         print("warning: more than 2048 triangles; the DS will drop polygons")
 

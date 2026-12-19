@@ -114,6 +114,11 @@ GdsiScene *gdsi_load(const char *path)
     s->bones = (const GscBone *)(data + h->sec[SEC_BONES].offset);
     s->binds = (const GscBind *)(data + h->sec[SEC_BINDS].offset);
     s->boneCount = h->sec[SEC_BONES].count;
+    s->sounds = (const GscSound *)(data + h->sec[SEC_SOUNDS].offset);
+    s->ui = (const GscUi *)(data + h->sec[SEC_UI].offset);
+    s->fonts = (const GscFont *)(data + h->sec[SEC_FONTS].offset);
+    s->glyphs = (const GscGlyph *)(data + h->sec[SEC_GLYPHS].offset);
+    s->images = (const GscImage *)(data + h->sec[SEC_IMAGES].offset);
     s->blob = data + h->blob;
     s->nodeCount = h->sec[SEC_NODES].count;
     s->animCount = h->sec[SEC_ANIMS].count;
@@ -159,11 +164,27 @@ GdsiScene *gdsi_load(const char *path)
         }
     }
 
+    // audio and UI state
+    s->voice = malloc(s->nodeCount * sizeof(int));
+    s->voiceEnd = calloc(s->nodeCount, sizeof(int32_t));
+    s->voicePan = calloc(s->nodeCount, 1);
+    s->voiceVol = calloc(s->nodeCount, 1);
+    s->uiText = calloc(s->nodeCount, sizeof(char *));
+    for (int i = 0; i < s->nodeCount; i++) {
+        s->voice[i] = -1;
+        if (s->nodes[i].type == NT_UI)
+            s->hasUi = true;
+    }
+    s->uiDirty = true;
+    s->uiPressed = s->uiClicked = -1;
+
     // autoplay
     for (int i = 0; i < s->nodeCount; i++) {
         const GscNode *n = &s->nodes[i];
         if (n->type == NT_ANIMPLAYER && str(s, n->extra[0])[0])
             gdsi_play(s, str(s, n->extra[0]));
+        if ((n->type == NT_AUDIO || n->type == NT_AUDIO3D) && (n->flags & NF_AUTOPLAY))
+            gdsi_sound_play(s, i);
     }
     gdsi_update(s, 0);
     return s;
@@ -175,6 +196,16 @@ void gdsi_free(GdsiScene *s)
         return;
     if (s->texCount)
         glDeleteTextures(s->texCount, s->texNames);
+    for (int i = 0; i < s->nodeCount; i++) {
+        if (s->voice[i] >= 0)
+            soundKill(s->voice[i]);
+        free(s->uiText[i]);
+    }
+    free(s->voice);
+    free(s->voiceEnd);
+    free(s->voicePan);
+    free(s->voiceVol);
+    free(s->uiText);
     free(s->texNames);
     free(s->state);
     free(s->boneState);
@@ -269,6 +300,83 @@ GdsiBoneState *gdsi_bone(GdsiScene *s, int skeleton, int bone)
     return &s->boneState[s->nodes[skeleton].extra[0] + bone];
 }
 
+// ------------------------------------------------------------------ audio
+void gdsi_sound_play(GdsiScene *s, int node)
+{
+    static bool enabled;
+    if (node < 0 || node >= s->nodeCount)
+        return;
+    const GscNode *n = &s->nodes[node];
+    if (n->type != NT_AUDIO && n->type != NT_AUDIO3D)
+        return;
+    if (n->extra[0] < 0 || n->extra[0] >= (int)s->hdr->sec[SEC_SOUNDS].count)
+        return;
+    const GscSound *snd = &s->sounds[n->extra[0]];
+    if (!snd->bytes)
+        return;
+    if (!enabled) {
+        soundEnable();
+        enabled = true;
+    }
+    gdsi_sound_stop(s, node);
+    // the hardware plays loopWord words, then repeats the rest: its length counts from the loop start
+    u32 bytes = snd->loop ? snd->bytes - snd->loopWord * 4 : snd->bytes;
+    s->voiceVol[node] = (uint8_t)n->extra[1];
+    s->voicePan[node] = 64;
+    s->voice[node] = soundPlaySample(s->blob + snd->data, SoundFormat_ADPCM, bytes, snd->freq,
+                                     s->voiceVol[node], 64, snd->loop, snd->loopWord);
+    // a one-shot ends after its samples: two per byte, after the 4-byte header
+    s->voiceEnd[node] = snd->loop ? INT32_MAX : s->clock + (int32_t)(((int64_t)(snd->bytes - 4) * 2 * ONE) / snd->freq);
+}
+
+bool gdsi_sound_playing(const GdsiScene *s, int node);
+
+void gdsi_sound_stop(GdsiScene *s, int node)
+{
+    if (node < 0 || node >= s->nodeCount || s->voice[node] < 0)
+        return;
+    // a finished one-shot's channel may already belong to another sound: leave it alone
+    if (gdsi_sound_playing(s, node))
+        soundKill(s->voice[node]);
+    s->voice[node] = -1;
+}
+
+bool gdsi_sound_playing(const GdsiScene *s, int node)
+{
+    return node >= 0 && node < s->nodeCount && s->voice[node] >= 0 && s->clock < s->voiceEnd[node];
+}
+
+// AudioStreamPlayer3D: volume falls off as unit_size / distance (Godot's inverse distance model),
+// silent past max_distance; pan from the side of the camera the sound is on
+static void update_3d_audio(GdsiScene *s)
+{
+    for (int i = 0; i < s->nodeCount; i++) {
+        if (s->nodes[i].type != NT_AUDIO3D || !gdsi_sound_playing(s, i))
+            continue;
+        const GscNode *n = &s->nodes[i];
+        const m4x3 *w = &s->state[i].world, *v = &s->view;
+        int p[3];
+        for (int j = 0; j < 3; j++)
+            p[j] = FMUL(w->m[9], v->m[j]) + FMUL(w->m[10], v->m[3 + j]) + FMUL(w->m[11], v->m[6 + j]) + v->m[9 + j];
+        int32_t d = len3(p);
+        int32_t gain = (d <= n->extra[2]) ? ONE : divf32(n->extra[2], d);
+        if (n->extra[3] > 0 && d > n->extra[3])
+            gain = 0;
+        int vol = FMUL(n->extra[1] * ONE, gain) >> 12;
+        int pan = d > 0 ? 64 + ((63 * divf32(p[0], d)) >> 12) : 64;
+        vol = vol < 0 ? 0 : vol > 127 ? 127 : vol;
+        pan = pan < 0 ? 0 : pan > 127 ? 127 : pan;
+        if (vol != s->voiceVol[i]) {
+            soundSetVolume(s->voice[i], vol);
+            s->voiceVol[i] = vol;
+        }
+        if (pan != s->voicePan[i]) {
+            soundSetPan(s->voice[i], pan);
+            s->voicePan[i] = pan;
+        }
+    }
+}
+
 // ------------------------------------------------------------------ animation
 static int find_key(const GscKey *k, int count, int32_t t)
 {
@@ -330,6 +438,7 @@ static void apply_track(GdsiScene *s, const GscTrack *tr, int32_t t)
 
 void gdsi_update(GdsiScene *s, int32_t dt)
 {
+    s->clock += dt;
     for (int p = 0; p < GDSI_MAX_PLAYING; p++) {
         GdsiPlayback *pb = &s->play[p];
         if (pb->anim < 0)
@@ -383,7 +492,7 @@ static int to_v10(int32_t f)
     return v > 511 ? 511 : v < -512 ? -512 : v;
 }
 
-static bool node_visible(const GdsiScene *s, int i)
+bool gdsi_node_visible(const GdsiScene *s, int i)
 {
     for (; i >= 0; i = s->nodes[i].parent)
         if (!s->state[i].visible)
@@ -521,12 +630,13 @@ void gdsi_render(GdsiScene *s)
     glMatrixMode(GL_MODELVIEW);
     s->view = view;
     glLoadMatrix4x3(&view);
+    update_3d_audio(s);
 
     // lights: the DS has four directional lights; an omni light is aimed at the scene origin
     int light = 0, mask = 0;
     for (int i = 0; i < s->nodeCount && light < 4; i++) {
         const GscNode *n = &s->nodes[i];
-        if ((n->type != NT_DIRLIGHT && n->type != NT_OMNILIGHT) || !node_visible(s, i))
+        if ((n->type != NT_DIRLIGHT && n->type != NT_OMNILIGHT) || !gdsi_node_visible(s, i))
             continue;
         const m4x3 *w = &s->state[i].world;
         int d[3];
@@ -545,6 +655,6 @@ void gdsi_render(GdsiScene *s)
 
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < s->nodeCount; i++)
-            if (s->nodes[i].type == NT_MESH && node_visible(s, i))
+            if (s->nodes[i].type == NT_MESH && gdsi_node_visible(s, i))
                 draw_mesh(s, i, mask, pass == 1);
 }

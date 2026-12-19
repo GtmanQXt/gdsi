@@ -4,8 +4,11 @@
 #
 # Writes <out_dir>/<scene>.json and the textures it uses as <out_dir>/tex/<n>.png.
 # Exports: node tree (Node3D, MeshInstance3D, Camera3D, DirectionalLight3D, OmniLight3D,
-# AnimationPlayer), mesh surfaces (positions, normals, uv, colors, indices), StandardMaterial3D
-# basics and animations (position / rotation / scale tracks).
+# AnimationPlayer, Skeleton3D, AudioStreamPlayer(3D), Control nodes), mesh surfaces, materials,
+# animations, sounds (as paths to their source files) and fonts (<out_dir>/fonts/<n>.<ext>).
+#
+# Controls are laid out by Godot in a 256 x 192 root viewport (the DS touch screen), one frame
+# after the scene enters the tree, so anchors and containers have settled.
 extends SceneTree
 
 var out_dir := ""
@@ -18,6 +21,16 @@ var textures := []
 var tex_ids := {}
 var node_index := {}
 var skinned := []  # [node record, MeshInstance3D] resolved after the walk
+var sounds := []
+var sound_ids := {}
+var fonts := []
+var font_ids := {}
+var ui_images := []
+var scene_path := ""
+var scene_root: Node
+var frame := 0
+
+const UI_SIZE := Vector2i(256, 192)
 
 
 func _init() -> void:
@@ -26,20 +39,39 @@ func _init() -> void:
 		printerr("usage: -- <scene.tscn> <out_dir>")
 		quit(1)
 		return
-	var scene_path: String = args[0]
+	scene_path = args[0]
 	if not scene_path.begins_with("res://"):
 		scene_path = "res://" + scene_path
 	out_dir = args[1]
 	DirAccess.make_dir_recursive_absolute(out_dir.path_join("tex"))
+	DirAccess.make_dir_recursive_absolute(out_dir.path_join("fonts"))
 
 	var packed: PackedScene = load(scene_path)
 	if packed == null:
 		printerr("cannot load ", scene_path)
 		quit(1)
 		return
-	var root := packed.instantiate()
-	get_root().add_child(root)
+	scene_root = packed.instantiate()
+	# keep animations at their rest pose: an autoplaying AnimationPlayer would move nodes before the export
+	for ap in scene_root.find_children("*", "AnimationPlayer", true, false):
+		ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	# the headless root window ignores a size, so the scene goes in a 256 x 192 SubViewport
+	var vp := SubViewport.new()
+	vp.size = UI_SIZE
+	get_root().add_child(vp)
+	vp.add_child(scene_root)
 
+
+func _process(_delta: float) -> bool:
+	frame += 1
+	if frame == 2:
+		_export()
+		quit(0)
+	return false
+
+
+func _export() -> void:
+	var root := scene_root
 	_walk(root, -1)
 	for pair in skinned:
 		_export_skin(pair[0], pair[1])
@@ -50,6 +82,8 @@ func _init() -> void:
 			anims.append_array(_export_player(n["_obj"], i))
 	for n in nodes:
 		n.erase("_obj")
+	for f in fonts:
+		f.erase("_res")
 
 	var doc := {
 		"scene": scene_path,
@@ -59,13 +93,16 @@ func _init() -> void:
 		"textures": textures,
 		"animations": anims,
 		"environment": _export_env(root),
+		"sounds": sounds,
+		"fonts": fonts,
+		"ui_images": ui_images,
+		"ui_size": [UI_SIZE.x, UI_SIZE.y],
 	}
 	var f := FileAccess.open(out_dir.path_join(scene_path.get_file().get_basename() + ".json"), FileAccess.WRITE)
 	f.store_string(JSON.stringify(doc, "  "))
 	f.close()
-	print("exported %d nodes, %d meshes, %d materials, %d textures, %d animations" % [
-		nodes.size(), meshes.size(), materials.size(), textures.size(), anims.size()])
-	quit(0)
+	print("exported %d nodes, %d meshes, %d materials, %d textures, %d animations, %d sounds, %d fonts" % [
+		nodes.size(), meshes.size(), materials.size(), textures.size(), anims.size(), sounds.size(), fonts.size()])
 
 
 func _xform(n: Node3D) -> Dictionary:
@@ -125,6 +162,17 @@ func _walk(n: Node, parent: int) -> void:
 	elif n is AnimationPlayer:
 		rec.type = "AnimationPlayer"
 		rec["autoplay"] = String(n.autoplay)
+	elif n is AudioStreamPlayer or n is AudioStreamPlayer2D or n is AudioStreamPlayer3D:
+		rec.type = "AudioStreamPlayer3D" if n is AudioStreamPlayer3D else "AudioStreamPlayer"
+		rec["sound"] = _export_sound(n.stream)
+		rec["volume_db"] = n.volume_db
+		rec["pitch"] = n.pitch_scale
+		rec["autoplay"] = n.autoplay
+		if n is AudioStreamPlayer3D:
+			rec["unit_size"] = n.unit_size
+			rec["max_distance"] = n.max_distance
+	elif n is Control:
+		_export_control(n, rec)
 	var idx := nodes.size()
 	nodes.append(rec)
 	node_index[n] = idx
@@ -156,6 +204,117 @@ func _export_skin(rec: Dictionary, mi: MeshInstance3D) -> void:
 				b = skel.find_bone(skin.get_bind_name(i))
 			binds.append({"bone": b, "inverse": _mat(skin.get_bind_pose(i))})
 	rec["binds"] = binds
+
+
+func _export_sound(st: AudioStream) -> int:
+	if st == null:
+		return -1
+	if sound_ids.has(st):
+		return sound_ids[st]
+	var rec := {"file": "", "loop": false, "loop_begin": 0, "loop_end": -1, "mix_rate": 0}
+	if st.resource_path != "" and not st.resource_path.contains("::"):
+		rec.file = ProjectSettings.globalize_path(st.resource_path)
+	if st is AudioStreamWAV:
+		rec.loop = st.loop_mode != AudioStreamWAV.LOOP_DISABLED
+		rec.loop_begin = st.loop_begin   # in samples
+		rec.loop_end = st.loop_end
+		rec.mix_rate = st.mix_rate
+	elif st is AudioStreamOggVorbis or st is AudioStreamMP3:
+		rec.loop = st.loop
+		rec["loop_offset"] = st.loop_offset  # in seconds
+	if rec.file == "":
+		printerr("sound without a source file (embedded streams are not supported): ", st)
+	var id := sounds.size()
+	sounds.append(rec)
+	sound_ids[st] = id
+	return id
+
+
+func _export_font(c: Control, size: int) -> int:
+	var f: Font = c.get_theme_font("font")
+	var base: Font = f
+	if f is FontVariation and f.base_font != null:
+		base = f.base_font
+	if not (base is FontFile):
+		base = ThemeDB.fallback_font
+	var key := [base, size]
+	if font_ids.has(key):
+		return font_ids[key]
+	var path := ""
+	var data: PackedByteArray = base.data
+	if data.size() > 0:
+		var magic := data.slice(0, 4).get_string_from_ascii()
+		var ext := "woff2" if magic == "wOF2" else "woff" if magic == "wOFF" else "otf" if magic == "OTTO" else "ttf"
+		path = "fonts/%d.%s" % [font_ids.size(), ext]
+		var fa := FileAccess.open(out_dir.path_join(path), FileAccess.WRITE)
+		fa.store_buffer(data)
+		fa.close()
+	var id := fonts.size()
+	fonts.append({"file": path, "size": size, "name": base.get_font_name(), "_res": base})
+	font_ids[key] = id
+	return id
+
+
+func _stylebox(sb: StyleBox) -> Dictionary:
+	if sb is StyleBoxFlat:
+		return {"bg": _col(sb.bg_color), "border": _col(sb.border_color),
+			"border_width": [sb.border_width_left, sb.border_width_top, sb.border_width_right, sb.border_width_bottom],
+			"draw_center": sb.draw_center, "radius": sb.corner_radius_top_left}
+	return {}
+
+
+func _export_control(c: Control, rec: Dictionary) -> void:
+	rec.type = "Control"
+	var r := c.get_global_rect()
+	rec["rect"] = [r.position.x, r.position.y, r.size.x, r.size.y]
+	rec["visible"] = c.visible
+	var m := c.modulate * c.self_modulate
+	var p := c.get_parent()
+	while p != null:
+		if p is CanvasItem:
+			m *= p.modulate
+		p = p.get_parent()
+	rec["modulate"] = _col(m)
+	if c is Button:
+		rec.type = "Button"
+		rec["text"] = c.text
+		var fs: int = c.get_theme_font_size("font_size")
+		rec["font"] = _export_font(c, fs)
+		rec["font_color"] = _col(c.get_theme_color("font_color"))
+		rec["font_pressed_color"] = _col(c.get_theme_color("font_pressed_color"))
+		rec["style"] = _stylebox(c.get_theme_stylebox("normal"))
+		rec["style_pressed"] = _stylebox(c.get_theme_stylebox("pressed"))
+		rec["halign"] = c.alignment
+		rec["valign"] = 1
+	elif c is Label:
+		rec.type = "Label"
+		rec["text"] = c.text
+		var fs: int = c.get_theme_font_size("font_size")
+		rec["font"] = _export_font(c, fs)
+		rec["font_color"] = _col(c.get_theme_color("font_color"))
+		rec["halign"] = c.horizontal_alignment
+		rec["valign"] = c.vertical_alignment
+		rec["wrap"] = c.autowrap_mode != TextServer.AUTOWRAP_OFF
+		rec["line_spacing"] = c.get_theme_constant("line_spacing")
+		rec["style"] = _stylebox(c.get_theme_stylebox("normal"))
+	elif c is ColorRect:
+		rec.type = "ColorRect"
+		rec["color"] = _col(c.color)
+	elif c is TextureRect:
+		rec.type = "TextureRect"
+		rec["image"] = -1
+		if c.texture != null:
+			var img: Image = c.texture.get_image()
+			if img != null:
+				if img.is_compressed():
+					img.decompress()
+				var file := "tex/ui%d.png" % ui_images.size()
+				img.save_png(out_dir.path_join(file))
+				rec["image"] = ui_images.size()
+				ui_images.append({"file": file, "stretch": c.stretch_mode})
+	elif c is Panel or c is PanelContainer:
+		rec.type = "Panel"
+		rec["style"] = _stylebox(c.get_theme_stylebox("panel"))
 
 
 func _col(c: Color) -> Array:

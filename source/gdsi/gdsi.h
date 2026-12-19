@@ -37,6 +37,11 @@ typedef struct GdsiScene {
     const GscKey *keys;
     const GscBone *bones;
     const GscBind *binds;
+    const GscSound *sounds;
+    const GscUi *ui;
+    const GscFont *fonts;
+    const GscGlyph *glyphs;
+    const GscImage *images;
     const uint8_t *blob;
     int nodeCount, animCount, texCount;
 
@@ -48,6 +53,19 @@ typedef struct GdsiScene {
     int camera;              // node index of the active camera, -1 = none
     GdsiPlayback play[GDSI_MAX_PLAYING];
     int trianglesDrawn;
+
+    // audio: per node, the playing channel (-1 = none) and when a one-shot ends (in vblanks)
+    int *voice;
+    int32_t *voiceEnd;       // f32 scene time
+    int32_t clock;           // f32 seconds of gdsi_update() time
+    uint8_t *voicePan, *voiceVol;
+
+    // UI on the touch screen
+    bool hasUi, uiDirty;
+    uint32_t uiVisHash;
+    int uiPressed;           // node of the Button held down, -1 = none
+    int uiClicked;           // node of the Button released this frame, -1 = none
+    char **uiText;           // per node: text set by gdsi_ui_set_text (NULL = the packed text)
 } GdsiScene;
 
 GdsiScene *gdsi_load(const char *path);
@@ -58,6 +76,7 @@ void gdsi_update(GdsiScene *s, int32_t dt);
 void gdsi_render(GdsiScene *s);
 
 int gdsi_find_node(const GdsiScene *s, const char *name);
+bool gdsi_node_visible(const GdsiScene *s, int node);  // the node and all its parents
 const char *gdsi_node_name(const GdsiScene *s, int node);
 int gdsi_find_anim(const GdsiScene *s, const char *name);
 // starts an animation on its AnimationPlayer (replacing what that player was playing)
@@ -67,6 +86,19 @@ void gdsi_stop(GdsiScene *s, const char *name);
 // set a node's local transform from game code (f32)
 void gdsi_set_position(GdsiScene *s, int node, int32_t x, int32_t y, int32_t z);
 void gdsi_set_rotation_euler(GdsiScene *s, int node, int pitch, int yaw, int roll);  // DEGREES_IN_CIRCLE units
+
+// audio (AudioStreamPlayer / AudioStreamPlayer3D nodes)
+void gdsi_sound_play(GdsiScene *s, int node);
+void gdsi_sound_stop(GdsiScene *s, int node);
+bool gdsi_sound_playing(const GdsiScene *s, int node);
+
+// UI on the touch screen (Control nodes). Call gdsi_ui_init() once, then gdsi_ui_update() every
+// frame after scanKeys(): it handles touch input and redraws the screen when something changed.
+void gdsi_ui_init(void);
+void gdsi_ui_update(GdsiScene *s);
+int gdsi_ui_clicked(const GdsiScene *s);   // the Button released this frame, -1 if none
+void gdsi_ui_set_text(GdsiScene *s, int node, const char *text);
+void gdsi_ui_set_visible(GdsiScene *s, int node, bool visible);
 
 // bone of a Skeleton3D node by name, as an index for gdsi_bone(); -1 if missing
 int gdsi_find_bone(const GdsiScene *s, int skeleton, const char *name);
