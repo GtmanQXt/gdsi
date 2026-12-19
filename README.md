@@ -301,7 +301,21 @@ make docker
 El resultado es `gdsi.nds`. Se prueba en melonDS o DeSmuME, o en una DSi con TWiLight Menu++ (en modo DSi usa
 133 MHz y 16 MB).
 
-Para usar tu propia escena, apunta `PROJECT` a la carpeta de tu proyecto de Godot y `SCENE` a la escena dentro de él.
+### Tu propio juego, en un paso
+
+```bash
+./gdsi.sh
+```
+
+Abre una ventana para elegir la escena (`.tscn`) de tu proyecto de Godot y hace el resto: busca `project.godot`,
+revisa los scripts, exporta, empaqueta y compila la ROM, que queda como `<nombre de la escena>.nds` en esta carpeta.
+Si no hay entorno gráfico (o falta `zenity`/`kdialog`), pregunta la carpeta y deja elegir la escena por número.
+También se le puede pasar la escena: `./gdsi.sh ~/mi_juego/niveles/nivel1.tscn`.
+
+Busca Godot como `godot`, `godot4` o el Flatpak `org.godotengine.Godot`; si está en otro sitio, usa
+`GODOT=ruta/a/godot ./gdsi.sh`.
+
+A mano es lo mismo con `make scene PROJECT=<carpeta del proyecto> SCENE=<escena dentro de él>` y `make docker`.
 
 ### Controles del visor
 
