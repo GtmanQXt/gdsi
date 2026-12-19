@@ -17,6 +17,7 @@ var mat_ids := {}
 var textures := []
 var tex_ids := {}
 var node_index := {}
+var skinned := []  # [node record, MeshInstance3D] resolved after the walk
 
 
 func _init() -> void:
@@ -40,6 +41,8 @@ func _init() -> void:
 	get_root().add_child(root)
 
 	_walk(root, -1)
+	for pair in skinned:
+		_export_skin(pair[0], pair[1])
 	var anims := []
 	for i in nodes.size():
 		var n: Dictionary = nodes[i]
@@ -90,6 +93,20 @@ func _walk(n: Node, parent: int) -> void:
 				m = n.material_override
 			ov.append(_export_material(m) if m != null else -1)
 		rec["materials"] = ov
+		for surf in meshes[rec["mesh"]].surfaces:
+			if surf.has("bones"):
+				skinned.append([rec, n])
+				break
+	elif n is Skeleton3D:
+		rec.type = "Skeleton3D"
+		var bones := []
+		for b in n.get_bone_count():
+			var q: Quaternion = n.get_bone_pose_rotation(b)
+			var p: Vector3 = n.get_bone_pose_position(b)
+			var sc: Vector3 = n.get_bone_pose_scale(b)
+			bones.append({"name": n.get_bone_name(b), "parent": n.get_bone_parent(b),
+				"pos": [p.x, p.y, p.z], "rot": [q.x, q.y, q.z, q.w], "scale": [sc.x, sc.y, sc.z]})
+		rec["bones"] = bones
 	elif n is Camera3D:
 		rec.type = "Camera3D"
 		rec["fov"] = n.fov
@@ -113,6 +130,32 @@ func _walk(n: Node, parent: int) -> void:
 	node_index[n] = idx
 	for c in n.get_children():
 		_walk(c, idx)
+
+
+func _mat(t: Transform3D) -> Array:
+	# rows of the DS 4x3 matrix: the basis axes, then the origin
+	return [t.basis.x.x, t.basis.x.y, t.basis.x.z, t.basis.y.x, t.basis.y.y, t.basis.y.z,
+		t.basis.z.x, t.basis.z.y, t.basis.z.z, t.origin.x, t.origin.y, t.origin.z]
+
+
+func _export_skin(rec: Dictionary, mi: MeshInstance3D) -> void:
+	var skel := mi.get_node_or_null(mi.skeleton) as Skeleton3D
+	if skel == null or not node_index.has(skel):
+		return
+	rec["skeleton"] = node_index[skel]
+	var binds := []
+	var skin: Skin = mi.skin
+	if skin == null:
+		# Godot's default: one bind per bone, at the inverse of the bone's global rest
+		for b in skel.get_bone_count():
+			binds.append({"bone": b, "inverse": _mat(skel.get_bone_global_rest(b).affine_inverse())})
+	else:
+		for i in skin.get_bind_count():
+			var b := skin.get_bind_bone(i)
+			if b < 0:
+				b = skel.find_bone(skin.get_bind_name(i))
+			binds.append({"bone": b, "inverse": _mat(skin.get_bind_pose(i))})
+	rec["binds"] = binds
 
 
 func _col(c: Color) -> Array:
@@ -143,6 +186,9 @@ func _export_mesh(mesh: Mesh) -> int:
 			surf["colors"] = cs
 		if arr[Mesh.ARRAY_INDEX] != null:
 			surf["indices"] = Array(arr[Mesh.ARRAY_INDEX])
+		if arr[Mesh.ARRAY_BONES] != null and arr[Mesh.ARRAY_WEIGHTS] != null:
+			surf["bones"] = Array(arr[Mesh.ARRAY_BONES])
+			surf["weights"] = Array(arr[Mesh.ARRAY_WEIGHTS])
 		var m: Material = mesh.surface_get_material(s)
 		surf["material"] = _export_material(m) if m != null else -1
 		surfaces.append(surf)
@@ -225,13 +271,18 @@ func _export_player(p: AnimationPlayer, player_idx: int) -> Array:
 				if target == null or not node_index.has(target):
 					continue
 				var prop := ""
+				var bone := -1
+				var sub := String(path.get_concatenated_subnames())
+				if target is Skeleton3D and sub != "":
+					bone = target.find_bone(sub)
+					if bone < 0:
+						continue
 				match a.track_get_type(t):
 					Animation.TYPE_POSITION_3D: prop = "position"
 					Animation.TYPE_ROTATION_3D: prop = "rotation"
 					Animation.TYPE_SCALE_3D: prop = "scale"
 					Animation.TYPE_VALUE:
-						var sub := String(path.get_concatenated_subnames())
-						if sub in ["position", "rotation", "scale", "visible"]:
+						if bone < 0 and sub in ["position", "rotation", "scale", "visible"]:
 							prop = sub
 				if prop == "":
 					continue
@@ -247,7 +298,7 @@ func _export_player(p: AnimationPlayer, player_idx: int) -> Array:
 					else:
 						val = [v.x, v.y, v.z]
 					keys.append({"t": a.track_get_key_time(t, k), "v": val})
-				tracks.append({"node": node_index[target], "prop": prop, "keys": keys,
+				tracks.append({"node": node_index[target], "bone": bone, "prop": prop, "keys": keys,
 					"interp": a.track_get_interpolation_type(t)})
 			out.append({"name": full, "player": player_idx, "length": a.length,
 				"loop": a.loop_mode != Animation.LOOP_NONE, "tracks": tracks})

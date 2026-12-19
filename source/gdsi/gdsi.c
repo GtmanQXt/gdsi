@@ -111,6 +111,9 @@ GdsiScene *gdsi_load(const char *path)
     s->anims = (const GscAnim *)(data + h->sec[SEC_ANIMS].offset);
     s->tracks = (const GscTrack *)(data + h->sec[SEC_TRACKS].offset);
     s->keys = (const GscKey *)(data + h->sec[SEC_KEYS].offset);
+    s->bones = (const GscBone *)(data + h->sec[SEC_BONES].offset);
+    s->binds = (const GscBind *)(data + h->sec[SEC_BINDS].offset);
+    s->boneCount = h->sec[SEC_BONES].count;
     s->blob = data + h->blob;
     s->nodeCount = h->sec[SEC_NODES].count;
     s->animCount = h->sec[SEC_ANIMS].count;
@@ -130,6 +133,12 @@ GdsiScene *gdsi_load(const char *path)
     }
     for (int i = 0; i < GDSI_MAX_PLAYING; i++)
         s->play[i].anim = -1;
+    s->boneState = calloc(s->boneCount ? s->boneCount : 1, sizeof(GdsiBoneState));
+    for (int i = 0; i < s->boneCount; i++) {
+        memcpy(s->boneState[i].pos, s->bones[i].pos, sizeof(s->boneState[i].pos));
+        memcpy(s->boneState[i].rot, s->bones[i].rot, sizeof(s->boneState[i].rot));
+        memcpy(s->boneState[i].scale, s->bones[i].scale, sizeof(s->boneState[i].scale));
+    }
 
     // textures to VRAM
     s->texNames = calloc(s->texCount ? s->texCount : 1, sizeof(int));
@@ -168,6 +177,7 @@ void gdsi_free(GdsiScene *s)
         glDeleteTextures(s->texCount, s->texNames);
     free(s->texNames);
     free(s->state);
+    free(s->boneState);
     free(s->file);
     free(s);
 }
@@ -241,6 +251,24 @@ void gdsi_set_rotation_euler(GdsiScene *s, int node, int pitch, int yaw, int rol
     quat_mul(t, qz, s->state[node].rot);
 }
 
+int gdsi_find_bone(const GdsiScene *s, int skeleton, const char *name)
+{
+    if (skeleton < 0 || s->nodes[skeleton].type != NT_SKELETON)
+        return -1;
+    const GscNode *n = &s->nodes[skeleton];
+    for (int b = 0; b < n->extra[1]; b++)
+        if (!strcmp(str(s, s->bones[n->extra[0] + b].name), name))
+            return b;
+    return -1;
+}
+
+GdsiBoneState *gdsi_bone(GdsiScene *s, int skeleton, int bone)
+{
+    if (skeleton < 0 || s->nodes[skeleton].type != NT_SKELETON || bone < 0 || bone >= s->nodes[skeleton].extra[1])
+        return NULL;
+    return &s->boneState[s->nodes[skeleton].extra[0] + bone];
+}
+
 // ------------------------------------------------------------------ animation
 static int find_key(const GscKey *k, int count, int32_t t)
 {
@@ -271,6 +299,15 @@ static void apply_track(GdsiScene *s, const GscTrack *tr, int32_t t)
             f = ONE;
     }
     GdsiNodeState *st = &s->state[tr->node];
+    int32_t *tpos = st->pos, *trot = st->rot, *tscale = st->scale;
+    if (tr->bone >= 0) {
+        GdsiBoneState *b = gdsi_bone(s, tr->node, tr->bone);
+        if (!b)
+            return;
+        tpos = b->pos;
+        trot = b->rot;
+        tscale = b->scale;
+    }
     int32_t v[4];
     if (tr->prop == PROP_ROTATION) {
         int32_t sign = ((int64_t)a->v[0] * b->v[0] + (int64_t)a->v[1] * b->v[1] +
@@ -278,16 +315,16 @@ static void apply_track(GdsiScene *s, const GscTrack *tr, int32_t t)
         for (int j = 0; j < 4; j++)
             v[j] = a->v[j] + FMUL(sign * b->v[j] - a->v[j], f);
         quat_normalize(v);
-        memcpy(st->rot, v, sizeof(st->rot));
+        memcpy(trot, v, 4 * sizeof(int32_t));
         return;
     }
     for (int j = 0; j < 3; j++)
         v[j] = a->v[j] + FMUL(b->v[j] - a->v[j], f);
     if (tr->prop == PROP_POSITION)
-        memcpy(st->pos, v, sizeof(st->pos));
+        memcpy(tpos, v, 3 * sizeof(int32_t));
     else if (tr->prop == PROP_SCALE)
-        memcpy(st->scale, v, sizeof(st->scale));
-    else if (tr->prop == PROP_VISIBLE)
+        memcpy(tscale, v, 3 * sizeof(int32_t));
+    else if (tr->prop == PROP_VISIBLE && tr->bone < 0)
         st->visible = a->v[0] >= ONE / 2;
 }
 
@@ -321,6 +358,22 @@ void gdsi_update(GdsiScene *s, int32_t dt)
         else
             st->world = local;
     }
+    // bone poses, relative to their skeleton (parents come first within a skeleton)
+    for (int i = 0; i < s->nodeCount; i++) {
+        const GscNode *n = &s->nodes[i];
+        if (n->type != NT_SKELETON)
+            continue;
+        for (int b = 0; b < n->extra[1]; b++) {
+            GdsiBoneState *bs = &s->boneState[n->extra[0] + b];
+            m4x3 local;
+            gdsi_quat_to_m4x3(bs->rot, bs->scale, bs->pos, &local);
+            int par = s->bones[n->extra[0] + b].parent;
+            if (par >= 0)
+                gdsi_mul4x3(&local, &s->boneState[n->extra[0] + par].global, &bs->global);
+            else
+                bs->global = local;
+        }
+    }
 }
 
 // ------------------------------------------------------------------ rendering
@@ -338,11 +391,51 @@ static bool node_visible(const GdsiScene *s, int i)
     return true;
 }
 
+// current matrix *= w, with w's scale applied by glScale: glScale only touches the position matrix,
+// so normals stay unit length and lighting stays right on scaled nodes
+static void mult_decomposed(const m4x3 *w, int32_t extraScale)
+{
+    int32_t sx = len3(&w->m[0]), sy = len3(&w->m[3]), sz = len3(&w->m[6]);
+    m4x3 r = *w;
+    for (int j = 0; j < 3; j++) {
+        r.m[j] = sx ? divf32(w->m[j], sx) : 0;
+        r.m[3 + j] = sy ? divf32(w->m[3 + j], sy) : 0;
+        r.m[6 + j] = sz ? divf32(w->m[6 + j], sz) : 0;
+    }
+    glMultMatrix4x3(&r);
+    glScalef32(FMUL(sx, extraScale), FMUL(sy, extraScale), FMUL(sz, extraScale));
+}
+
+// Skinned mesh: one matrix per bind, in hardware matrix stack slots 1.., which the display list
+// selects per vertex with MTX_RESTORE. bind matrix = inverse bind * bone pose * skeleton world * view
+static void load_skin(GdsiScene *s, const GscNode *n)
+{
+    int skel = n->extra[1] - 1;
+    const GscNode *sk = &s->nodes[skel];
+    int32_t ms = n->extra[0] ? n->extra[0] : ONE;
+    for (int j = 0; j < n->extra[3]; j++) {
+        const GscBind *bd = &s->binds[n->extra[2] + j];
+        m4x3 inv, t, w;
+        memcpy(inv.m, bd->inverse, sizeof(inv.m));
+        if (bd->bone >= 0 && bd->bone < sk->extra[1]) {
+            gdsi_mul4x3(&inv, &s->boneState[sk->extra[0] + bd->bone].global, &t);
+            gdsi_mul4x3(&t, &s->state[skel].world, &w);
+        } else {
+            gdsi_mul4x3(&inv, &s->state[skel].world, &w);
+        }
+        glLoadMatrix4x3(&s->view);
+        mult_decomposed(&w, ms);
+        glStoreMatrix(1 + j);
+    }
+    glLoadMatrix4x3(&s->view);
+}
+
 static void draw_mesh(GdsiScene *s, int i, int lightMask, bool alphaPass)
 {
     const GscNode *n = &s->nodes[i];
     const m4x3 *w = &s->state[i].world;
     bool pushed = false;
+    bool skinned = n->extra[1] > 0 && n->extra[3] > 0;
 
     for (int d = 0; d < n->drawCount; d++) {
         const GscDraw *dr = &s->draws[n->firstDraw + d];
@@ -351,19 +444,12 @@ static void draw_mesh(GdsiScene *s, int i, int lightMask, bool alphaPass)
         if (alpha != alphaPass)
             continue;
         if (!pushed) {
-            // rotation goes into the matrix, scale separately: glScale only touches the position
-            // matrix, so normals stay unit length and lighting is right on scaled nodes
-            int32_t sx = len3(&w->m[0]), sy = len3(&w->m[3]), sz = len3(&w->m[6]);
-            m4x3 r = *w;
-            for (int j = 0; j < 3; j++) {
-                r.m[j] = sx ? divf32(w->m[j], sx) : 0;
-                r.m[3 + j] = sy ? divf32(w->m[3 + j], sy) : 0;
-                r.m[6 + j] = sz ? divf32(w->m[6 + j], sz) : 0;
+            if (skinned) {
+                load_skin(s, n);
+            } else {
+                glPushMatrix();
+                mult_decomposed(w, n->extra[0] ? n->extra[0] : ONE);
             }
-            int32_t ms = n->extra[0] ? n->extra[0] : ONE;
-            glPushMatrix();
-            glMultMatrix4x3(&r);
-            glScalef32(FMUL(sx, ms), FMUL(sy, ms), FMUL(sz, ms));
             pushed = true;
         }
         bool lit = !(m->flags & MF_UNSHADED);
@@ -387,8 +473,12 @@ static void draw_mesh(GdsiScene *s, int i, int lightMask, bool alphaPass)
         glCallList(s->blob + dr->dlist);
         s->trianglesDrawn += dr->triangles;
     }
-    if (pushed)
-        glPopMatrix(1);
+    if (pushed) {
+        if (skinned)
+            glLoadMatrix4x3(&s->view);  // the display list left a bind matrix current
+        else
+            glPopMatrix(1);
+    }
 }
 
 void gdsi_render(GdsiScene *s)
@@ -429,6 +519,7 @@ void gdsi_render(GdsiScene *s)
     gluPerspectivef32((int)(((int64_t)fov * DEGREES_IN_CIRCLE / 360) >> 12), (256 * ONE) / 192, znear, zfar);
 
     glMatrixMode(GL_MODELVIEW);
+    s->view = view;
     glLoadMatrix4x3(&view);
 
     // lights: the DS has four directional lights; an omni light is aimed at the scene origin

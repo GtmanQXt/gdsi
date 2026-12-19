@@ -88,6 +88,49 @@ func _init() -> void:
 	ring.material_override = mat(Color(0.95, 0.8, 0.2))
 	add(root, ring, root)
 
+	# skinned tentacle: a tall box on a 4-bone Skeleton3D, vertices blended between the two nearest bones
+	var skel := Skeleton3D.new()
+	skel.name = "Skeleton"
+	skel.position = Vector3(2.6, 0, -1.2)
+	add(root, skel, root)
+	var seg := 0.75
+	for b in 4:
+		skel.add_bone("b%d" % b)
+		if b > 0:
+			skel.set_bone_parent(b, b - 1)
+		skel.set_bone_rest(b, Transform3D(Basis(), Vector3(0, 0 if b == 0 else seg, 0)))
+	skel.reset_bone_poses()
+	var box := BoxMesh.new()
+	box.size = Vector3(0.35, 3.0, 0.35)
+	box.subdivide_height = 12
+	var arr := box.get_mesh_arrays()
+	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var bones := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	for i in verts.size():
+		verts[i].y += 1.5
+		var f := clampf(verts[i].y / seg, 0.0, 3.0)
+		var b0 := mini(int(f), 3)
+		var b1 := mini(b0 + 1, 3)
+		var w1 := f - b0
+		bones.append_array([b0, b1, 0, 0])
+		weights.append_array([1.0 - w1, w1, 0.0, 0.0])
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_BONES] = bones
+	arr[Mesh.ARRAY_WEIGHTS] = weights
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	var tentacle := MeshInstance3D.new()
+	tentacle.name = "Tentacle"
+	tentacle.mesh = am
+	tentacle.material_override = mat(Color(0.6, 0.3, 0.9))
+	var skin := Skin.new()
+	for b in 4:
+		skin.add_bind(b, Transform3D(Basis(), Vector3(0, b * seg, 0)).affine_inverse())
+	tentacle.skin = skin
+	add(skel, tentacle, root)
+	tentacle.skeleton = NodePath("..")
+
 	var player := AnimationPlayer.new()
 	player.name = "AnimationPlayer"
 	add(root, player, root)
@@ -109,6 +152,12 @@ func _init() -> void:
 	spin.position_track_insert_key(t, 0.0, Vector3(-2.2, 0.6, -1))
 	spin.position_track_insert_key(t, 2.0, Vector3(-2.2, 1.8, -1))
 	spin.position_track_insert_key(t, 4.0, Vector3(-2.2, 0.6, -1))
+	for b in [1, 2, 3]:
+		t = spin.add_track(Animation.TYPE_ROTATION_3D)
+		spin.track_set_path(t, NodePath("Skeleton:b%d" % b))
+		for i in 9:
+			var ang := deg_to_rad(28.0) * sin(i * PI / 4)
+			spin.rotation_track_insert_key(t, i * 0.5, Quaternion(Vector3(0, 0, 1), ang))
 	lib.add_animation("spin", spin)
 
 	var bounce := Animation.new()

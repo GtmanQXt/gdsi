@@ -28,10 +28,10 @@ except ImportError:
 from PIL import Image
 
 MAGIC = b"GDSI"
-VERSION = 1
+VERSION = 2
 
 NODE_TYPES = {"Node": 0, "Node3D": 1, "MeshInstance3D": 2, "Camera3D": 3,
-              "DirectionalLight3D": 4, "OmniLight3D": 5, "AnimationPlayer": 6}
+              "DirectionalLight3D": 4, "OmniLight3D": 5, "AnimationPlayer": 6, "Skeleton3D": 7}
 PROPS = {"position": 0, "rotation": 1, "scale": 2, "visible": 3}
 
 # material flags (format.h)
@@ -41,6 +41,10 @@ TF_A3I5, TF_RGB16, TF_RGB256 = 1, 3, 4
 TXF_COLOR0_TRANSPARENT = 1
 
 V16_MAX = 7.99          # VTX_16 holds 4.12 fixed: -8 .. +8
+# Skinning: each bind's matrix is stored in the hardware matrix stack (slots 1..29; slot 0 is left
+# for glPushMatrix) and the display list switches between them with MTX_RESTORE.
+SKIN_SLOT_BASE = 1
+SKIN_MAX_BINDS = 29
 
 
 def fx(v):
@@ -106,7 +110,7 @@ def simplify(s, tris, target):
 
 class DList:
     """Packed GX command list: one word holds up to four command ids, their parameters follow."""
-    BEGIN, END, COLOR, NORMAL, TEXCOORD, VTX16 = 0x40, 0x41, 0x20, 0x21, 0x22, 0x23
+    BEGIN, END, COLOR, NORMAL, TEXCOORD, VTX16, MTX_RESTORE = 0x40, 0x41, 0x20, 0x21, 0x22, 0x23, 0x14
 
     def __init__(self):
         self.cmds = []  # (id, [params])
@@ -131,7 +135,21 @@ def n10(v):
     return clamp(int(round(v * 511)), -512, 511) & 0x3FF
 
 
-def build_dlist(s, tris, mat, tex_size, lit, inv_scale):
+def dominant_binds(s):
+    """Per vertex, the skin bind with the largest weight (the DS can only do rigid skinning)."""
+    n = len(s["positions"]) // 3
+    bones, weights = s.get("bones"), s.get("weights")
+    if not bones or not weights:
+        return None
+    k = len(bones) // n
+    out = []
+    for i in range(n):
+        w = weights[i * k:i * k + k]
+        out.append(bones[i * k + max(range(k), key=lambda j: w[j])])
+    return out
+
+
+def build_dlist(s, tris, mat, tex_size, lit, inv_scale, vslot=None):
     pos = s["positions"]
     nrm = s.get("normals")
     uv = s.get("uv")
@@ -139,8 +157,15 @@ def build_dlist(s, tris, mat, tex_size, lit, inv_scale):
     d = DList()
     d.cmd(DList.BEGIN, 0)  # triangles
     tw, th = tex_size if tex_size else (0, 0)
+    cur = -1
+    if vslot is not None:
+        # fewer matrix switches: group triangles by the matrix of their first vertex
+        tris = sorted(tris, key=lambda t: vslot[t[0]])
     for tri in tris:
         for i in tri:
+            if vslot is not None and vslot[i] != cur:
+                cur = vslot[i]
+                d.cmd(DList.MTX_RESTORE, cur)
             if tex_size and uv:
                 u = clamp(int(round(uv[2 * i] * tw * 16)), -32768, 32767) & 0xFFFF
                 v = clamp(int(round(uv[2 * i + 1] * th * 16)), -32768, 32767) & 0xFFFF
@@ -275,19 +300,60 @@ def main():
             drawn += len(tris) * use.get(mi, 0)
         mesh_info.append((scale, surfs))
 
-    def dlist_for(mi, si, mat_id):
+    def skin_for(node):
+        """Binds this node's mesh really uses, merged down to SKIN_MAX_BINDS, and the slot of each."""
+        mesh = doc["meshes"][node["mesh"]]
+        binds = node["binds"]
+        bones = doc["nodes"][node["skeleton"]]["bones"]
+        per_surf = [dominant_binds(sf) for sf in mesh["surfaces"]]
+        count = {}
+        for vb in per_surf:
+            for b in vb or []:
+                count[b] = count.get(b, 0) + 1
+        target = {b: b for b in count}
+        used = set(count)
+        bind_of_bone = {bd["bone"]: i for i, bd in enumerate(binds)}
+        while len(used) > SKIN_MAX_BINDS:
+            victim = min(used, key=lambda b: count[b])
+            used.discard(victim)
+            # move its vertices to the nearest ancestor bone that still has a slot
+            bone = bones[binds[victim]["bone"]]["parent"] if binds[victim]["bone"] >= 0 else -1
+            dest = None
+            while bone >= 0:
+                if bind_of_bone.get(bone) in used:
+                    dest = bind_of_bone[bone]
+                    break
+                bone = bones[bone]["parent"]
+            if dest is None:
+                dest = max(used, key=lambda b: count[b])
+            count[dest] += count[victim]
+            for b, t in target.items():
+                if t == victim:
+                    target[b] = dest
+        order = sorted(used)
+        slot = {b: SKIN_SLOT_BASE + order.index(target[b]) for b in target}
+        if len(count) > SKIN_MAX_BINDS:
+            print("note: %s uses %d bones; merged to %d (hardware matrix stack)" % (node["name"], len(count), len(order)))
+        vslots = [[slot[b] for b in vb] if vb else None for vb in per_surf]
+        return order, vslots
+
+    skin_cache = {}
+
+    def dlist_for(mi, si, mat_id, node=None):
         mat = mats[mat_id]
         lit = not (mat["flags"] & MF_UNSHADED)
         tsize = tex_sizes[mat["texture"]] if mat["texture"] >= 0 else None
-        key = (mi, si, tsize, lit, mat["flags"] & MF_VCOLOR, tuple(mat["albedo"]) if mat["flags"] & MF_VCOLOR else None)
+        vslot = skin_cache[id(node)][1][si] if node is not None and id(node) in skin_cache else None
+        key = (mi, si, tsize, lit, mat["flags"] & MF_VCOLOR, tuple(mat["albedo"]) if mat["flags"] & MF_VCOLOR else None,
+               tuple(vslot) if vslot else None)
         if key not in dl_cache:
             scale, surfs = mesh_info[mi]
             s, tris = surfs[si]
-            dl_cache[key] = (blob.add(build_dlist(s, tris, mat, tsize, lit, 1.0 / scale)), len(tris))
+            dl_cache[key] = (blob.add(build_dlist(s, tris, mat, tsize, lit, 1.0 / scale, vslot)), len(tris))
         return dl_cache[key]
 
     # nodes
-    draw_recs, node_recs = [], []
+    draw_recs, node_recs, bone_recs, bind_recs = [], [], [], []
     for n in doc["nodes"]:
         t = NODE_TYPES.get(n["type"], 0)
         pos = n.get("pos", [0, 0, 0])
@@ -300,10 +366,19 @@ def main():
             mi = n["mesh"]
             scale, surfs = mesh_info[mi]
             extra[0] = fx(scale)
+            if n.get("skeleton") is not None and n.get("binds"):
+                order, vslots = skin_for(n)
+                skin_cache[id(n)] = (order, vslots)
+                extra[1] = n["skeleton"] + 1
+                extra[2] = len(bind_recs)
+                extra[3] = len(order)
+                for b in order:
+                    bd = n["binds"][b]
+                    bind_recs.append(struct.pack("<hH12i", bd["bone"], 0, *[fx(v) for v in bd["inverse"]]))
             for si, (s, tris) in enumerate(surfs):
                 ov = n["materials"][si] if si < len(n["materials"]) else -1
                 mat_id = ov if ov >= 0 else (s["material"] if s["material"] >= 0 else default_mat)
-                off, ntri = dlist_for(mi, si, mat_id)
+                off, ntri = dlist_for(mi, si, mat_id, n)
                 draw_recs.append(struct.pack("<IhH", off, mat_id, min(ntri, 65535)))
                 ndraw += 1
         elif t == 3:
@@ -313,6 +388,16 @@ def main():
             extra = [rgb15(c), fx(n.get("range", 0)), 0, 0]
         elif t == 6:
             extra = [blob.string(n.get("autoplay", "")), 0, 0, 0]
+        elif t == 7:
+            bones = n["bones"]
+            for bi, b in enumerate(bones):
+                if b["parent"] >= bi:
+                    sys.exit("error: skeleton %s: bone %s comes before its parent" % (n["name"], b["name"]))
+            extra = [len(bone_recs), len(bones), 0, 0]
+            for b in bones:
+                bone_recs.append(struct.pack("<Ih2x3i4i3i", blob.string(b["name"]), b["parent"],
+                                             *[fx(v) for v in b["pos"]], *[fx(v) for v in b["rot"]],
+                                             *[fx(v) for v in b["scale"]]))
         node_recs.append(struct.pack("<IhBB3i4i3iHH4i", blob.string(n["name"]), n["parent"], t, flags,
                                      *[fx(v) for v in pos], *[fx(v) for v in rot], *[fx(v) for v in scl],
                                      first_draw, ndraw, *extra))
@@ -326,13 +411,13 @@ def main():
             for k in tr["keys"]:
                 v = list(k["v"]) + [0] * (4 - len(k["v"]))
                 key_recs.append(struct.pack("<i4i", fx(k["t"]), *[fx(x) for x in v]))
-            track_recs.append(struct.pack("<hBBII", tr["node"], PROPS[tr["prop"]], 0 if tr["interp"] == 0 else 1,
-                                          first_key, len(tr["keys"])))
+            track_recs.append(struct.pack("<hBBhHII", tr["node"], PROPS[tr["prop"]], 0 if tr["interp"] == 0 else 1,
+                                          tr.get("bone", -1), 0, first_key, len(tr["keys"])))
         anim_recs.append(struct.pack("<IhHiII", blob.string(a["name"]), a["player"], 1 if a["loop"] else 0,
                                      fx(a["length"]), first_track, len(a["tracks"])))
 
     # file: header, tables, blob
-    sections = [node_recs, draw_recs, mat_recs, tex_recs, anim_recs, track_recs, key_recs]
+    sections = [node_recs, draw_recs, mat_recs, tex_recs, anim_recs, track_recs, key_recs, bone_recs, bind_recs]
     hdr_size = 4 + 4 + 12 + len(sections) * 8 + 4
     out = bytearray()
     table = []

@@ -15,6 +15,11 @@ typedef struct {
 } GdsiNodeState;
 
 typedef struct {
+    int32_t pos[3], rot[4], scale[3];  // local pose (animated)
+    m4x3 global;                       // relative to the skeleton node
+} GdsiBoneState;
+
+typedef struct {
     int anim;      // index into anims, -1 when stopped
     int32_t time;  // f32 seconds
     int32_t speed; // f32, 1.0 = 4096
@@ -30,10 +35,15 @@ typedef struct GdsiScene {
     const GscAnim *anims;
     const GscTrack *tracks;
     const GscKey *keys;
+    const GscBone *bones;
+    const GscBind *binds;
     const uint8_t *blob;
     int nodeCount, animCount, texCount;
 
     GdsiNodeState *state;
+    GdsiBoneState *boneState;
+    int boneCount;
+    m4x3 view;               // camera view matrix of the last gdsi_render()
     int *texNames;           // GL texture names
     int camera;              // node index of the active camera, -1 = none
     GdsiPlayback play[GDSI_MAX_PLAYING];
@@ -57,6 +67,10 @@ void gdsi_stop(GdsiScene *s, const char *name);
 // set a node's local transform from game code (f32)
 void gdsi_set_position(GdsiScene *s, int node, int32_t x, int32_t y, int32_t z);
 void gdsi_set_rotation_euler(GdsiScene *s, int node, int pitch, int yaw, int roll);  // DEGREES_IN_CIRCLE units
+
+// bone of a Skeleton3D node by name, as an index for gdsi_bone(); -1 if missing
+int gdsi_find_bone(const GdsiScene *s, int skeleton, const char *name);
+GdsiBoneState *gdsi_bone(GdsiScene *s, int skeleton, int bone);
 
 // fixed point helpers
 void gdsi_quat_to_m4x3(const int32_t q[4], const int32_t scale[3], const int32_t pos[3], m4x3 *out);

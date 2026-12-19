@@ -27,7 +27,23 @@ JSON ──(tools/pack.py)──▶ nitrofs/scenes/*.gsc ──(source/gdsi, lib
   (con `autoplay`).
 - `StandardMaterial3D`: color albedo, textura albedo, *unshaded*, transparencia, *cull mode*, emisión y color de vértice
   (este último solo en materiales *unshaded*).
-- Pistas de animación de posición, rotación, escala y `visible`.
+- Pistas de animación de posición, rotación, escala y `visible`, también sobre huesos (`Skeleton3D:hueso`).
+- `Skeleton3D` + mallas con *skin* (ver abajo).
+
+### Mallas con esqueleto
+
+![Godot (izquierda) y cuatro momentos en la DS](docs/skinning.png)
+
+La DS no tiene *skinning* por hardware. GDSi usa el mismo método que los juegos comerciales de la consola:
+
+- El empaquetador asigna cada vértice al hueso con más peso (*skinning* rígido) y ordena los triángulos por hueso.
+- En la *display list* mete un comando `MTX_RESTORE` cada vez que cambia el hueso.
+- Cada frame, el runtime calcula la matriz de cada hueso (`bind inverso × pose × esqueleto × cámara`) y la guarda en la
+  pila de matrices del hardware (posiciones 1 a 29).
+- La CPU no deforma ningún vértice: el coste por frame es una matriz por hueso, no un cálculo por vértice.
+
+Límites: como mucho 29 huesos por malla (si hay más, los menos usados se fusionan con su padre) y sin mezcla de pesos,
+así que se notan quiebres en las uniones. Para suavizarlas conviene añadir más huesos o más segmentos a la malla.
 
 ### Límites del hardware que el empaquetador tiene en cuenta
 
@@ -75,7 +91,7 @@ Para usar tu propia escena, apunta `PROJECT` a la carpeta de tu proyecto de Godo
 ## Siguientes pasos
 
 - Audio (`AudioStreamPlayer` → IMA-ADPCM con maxmod).
-- Mallas con esqueleto (*skinning* por CPU o animación por vértices horneada).
+- Mezcla de pesos en las uniones (vértices intermedios por CPU solo donde hace falta).
 - Texto 2D y UI en la pantalla táctil (`Control`, `Label`) con el motor 2D.
 - *Culling* por *frustum* y LOD para escenas más grandes.
 - API de scripts para la lógica del juego (callbacks en C por nodo).
